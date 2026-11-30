@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spill — Profile Additions</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Brief Darkened Overlay & Opening Fireworks/Sprinkles (Only on About Us) -->
+  <div id="aboutDimOverlay" class="about-dim-overlay" aria-hidden="true">
+    <canvas id="introFireworksCanvas" class="full-fireworks-canvas"></canvas>
+  </div>
+
+  <!-- Left & Right Multi-Color Side Fireworks Alongside Main Content -->
+  <canvas id="sideFireworksCanvas" class="side-fireworks-canvas" aria-hidden="true"></canvas>
+
+  <!-- Mobile Fixed Header (<= 760px) -->
+  <header class="mobile-header">
+    <div class="brand mobile-brand">Spill</div>
+    <button type="button" id="mobileProfileAvatarBtn" class="mobile-avatar-btn" aria-label="Edit Profile"></button>
+  </header>
+
+  <div class="app-shell">
+    <!-- LEFT SIDEBAR -->
+    <aside class="left-rail">
+      <div>
+        <div class="brand">Spill</div>
+        <nav class="side-nav" aria-label="Profile sections">
+          <button type="button" class="side-nav-btn active" data-ptab="posts">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M4 6h16M4 12h16M4 18h10" />
+            </svg>
+            <span>Posts</span>
+          </button>
+
+          <button type="button" class="side-nav-btn" data-ptab="edit-profile">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+            </svg>
+            <span>Edit Profile</span>
+          </button>
+
+          <button type="button" class="side-nav-btn" data-ptab="settings">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span>Settings</span>
+          </button>
+
+          <button type="button" class="side-nav-btn" data-ptab="history">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="10" />
+              <polyline points="12 6 12 12 16 14" />
+            </svg>
+            <span>History</span>
+          </button>
+        </nav>
+
+        <div class="editorial-note mt-24">
+          <span class="spark-badge">✳</span>
+          <p>A little more signal.<br />A little less noise.</p>
+        </div>
+      </div>
+
+      <div class="left-user-strip">
+        <div id="leftMiniAvatar" class="avatar-sm"></div>
+        <div class="mini-meta">
+          <div id="leftMiniName" class="mini-name">Spill Member</div>
+          <div id="leftMiniHandle" class="mini-handle">@spill_member</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- CENTER WORKSPACE -->
+    <main id="centerWorkspace" class="workspace">
+      <header class="page-header">
+        <div>
+          <div class="eyebrow">A SPILL PROFILE</div>
+          <h1>Profile</h1>
+        </div>
+        <span id="headerHandleTag" class="muted">#spill_member</span>
+      </header>
+
+      <!-- PROFILE VIEW -->
+      <section id="view-profile" class="view active">
+        <div class="card profile-shell-card">
+          <div id="profileCover" class="profile-cover">
+            <span class="cover-label">SPILL / PROFILE</span>
+          </div>
+          <div class="profile-body-wrap">
+            <div id="profileAvatarLarge" class="avatar-profile"></div>
+            <div class="profile-meta">
+              <h2 id="profileName">Spill Member</h2>
+              <p id="profileHandle" class="muted">@spill_member</p>
+              <p id="profileBio" class="bio-text">Sharing thoughts on Spill.</p>
+              <div class="stats-row mt-8">
+                <button type="button" id="statFollowersBtn" class="stat-link-btn">
+                  <strong id="followersCount">3</strong> Followers
+                </button>
+                <button type="button" id="statFollowingBtn" class="stat-link-btn">
+                  <strong id="followingCount">2</strong> Following
+                </button>
+                <button type="button" id="statPostsBtn" class="stat-link-btn active">
+                  <strong id="profilePostCount">2</strong> Posts
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4 Main Profile Buttons -->
+          <div class="sub-tabs">
+            <button type="button" class="sub-tab active" data-ptab="posts">Posts</button>
+            <button type="button" class="sub-tab" data-ptab="edit-profile">Edit Profile</button>
+            <button type="button" class="sub-tab" data-ptab="settings">Settings</button>
+            <button type="button" class="sub-tab" data-ptab="history">History</button>
+          </div>
+        </div>
+
+        <!-- 1. POSTS TAB -->
+        <div id="ptab-posts" class="ptab-panel active mt-16">
+          <div id="profilePosts" class="stack"></div>
+        </div>
+
+        <!-- 2. EDIT PROFILE TAB -->
+        <div id="ptab-edit-profile" class="ptab-panel mt-16">
+          <form id="editProfileForm" class="card stack">
+            <div class="eyebrow">Edit Profile</div>
+
+            <div>
+              <label class="field-label">Choose Avatar Style</label>
+              <div class="avatar-choices mt-8">
+                <button type="button" class="avatar-choice" data-avatar="initials">Initials</button>
+                <button type="button" class="avatar-choice" data-avatar="purple-person">Purple Silhouette</button>
+                <button type="button" class="avatar-choice" data-avatar="olive-person">Olive Silhouette</button>
+                <label class="btn-quiet file-label">
+                  <span>Upload Photo</span>
+                  <input id="avatarFileInput" type="file" accept="image/*" hidden />
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label class="field-label">Cover Background</label>
+              <div class="cover-choices mt-8">
+                <button type="button" class="cover-choice" data-cover="rose-dusk">
+                  <span class="swatch swatch-rose"></span>
+                  <span>Rose Dusk</span>
+                </button>
+                <button type="button" class="cover-choice" data-cover="olive-garden">
+                  <span class="swatch swatch-olive"></span>
+                  <span>Olive Mist</span>
+                </button>
+                <button type="button" class="cover-choice" data-cover="warm-latte">
+                  <span class="swatch swatch-latte"></span>
+                  <span>Warm Latte</span>
+                </button>
+                <button type="button" class="cover-choice" data-cover="berry-night">
+                  <span class="swatch swatch-berry"></span>
+                  <span>Berry Ink</span>
+                </button>
+                <label class="btn-quiet file-label">
+                  <span>Upload Cover</span>
+                  <input id="coverFileInput" type="file" accept="image/*" hidden />
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label class="field-label" for="setName">Display Name</label>
+              <input id="setName" type="text" required />
+            </div>
+
+            <div>
+              <label class="field-label" for="setHandle">Username (@handle)</label>
+              <input id="setHandle" type="text" required />
+              <p id="handleCheckMsg" class="handle-msg"></p>
+            </div>
+
+            <div>
+              <label class="field-label" for="setBio">Bio</label>
+              <input id="setBio" type="text" maxlength="160" />
+            </div>
+
+            <div class="password-launcher">
+              <div>
+                <div class="field-label" style="margin-bottom: 2px;">Password</div>
+                <p class="muted">Change your current password on a separate page.</p>
+              </div>
+              <button type="button" id="openPasswordPageBtn" class="btn-quiet">Password →</button>
+            </div>
+
+            <div class="row between">
+              <span id="editProfileStatus" class="status"></span>
+              <button type="submit" class="btn-primary">Save Changes</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- 3. SETTINGS TAB (5 Sub-Buttons, Each Opens Its Own Clean Panel) -->
+        <div id="ptab-settings" class="ptab-panel mt-16">
+          <div class="card">
+            <div class="eyebrow">Settings</div>
+            <div class="settings-menu mt-12">
+              <button type="button" class="settings-pill active" data-stab="deleted">Deleted Posts</button>
+              <button type="button" class="settings-pill" data-stab="hidden">Hidden for Me</button>
+              <button type="button" class="settings-pill" data-stab="blocked">Blocked Accounts</button>
+              <button type="button" class="settings-pill" data-stab="about">About Us</button>
+              <button type="button" class="settings-pill" data-stab="contact">Contact Us</button>
+            </div>
+          </div>
+
+          <!-- 3a. Deleted Posts -->
+          <div id="stab-deleted" class="stab-panel active mt-16">
+            <div class="card">
+              <div class="eyebrow">Settings · Deleted Posts</div>
+              <h3 class="mt-8">Deleted Posts</h3>
+              <p class="muted">Posts you deleted from your profile. Restore anytime.</p>
+              <div id="deletedList" class="stack mt-16"></div>
+            </div>
+          </div>
+
+          <!-- 3b. Hidden for Me -->
+          <div id="stab-hidden" class="stab-panel mt-16">
+            <div class="card">
+              <div class="eyebrow">Settings · Hidden for Me</div>
+              <h3 class="mt-8">Hidden From Feed</h3>
+              <p class="muted">Posts marked "Not interested" only disappear for you. Unhide anytime.</p>
+              <div id="hiddenList" class="stack mt-16"></div>
+            </div>
+          </div>
+
+          <!-- 3c. Blocked Accounts -->
+          <div id="stab-blocked" class="stab-panel mt-16">
+            <div class="card">
+              <div class="eyebrow">Settings · Blocked Accounts</div>
+              <h3 class="mt-8">Blocked Accounts</h3>
+              <p class="muted">Blocked accounts stay hidden until you unblock them and restore prior follow status.</p>
+              <div id="blockedList" class="stack mt-16"></div>
+            </div>
+          </div>
+
+          <!-- 3d. About Us -->
+          <div id="stab-about" class="stab-panel mt-16">
+            <div class="card about-inline-card">
+              <div class="eyebrow">Settings · About Us</div>
+              <h3 class="mt-8">About Us</h3>
+              <p class="about-copy">
+                we are a team of 6<br />
+                we meet online thx to the DEPI program in software development track go blockhain developer<br />
+                we worked together to make this platform<br />
+                hope you liked it
+              </p>
+              <p class="about-names">
+                <strong>our names are:</strong> Yomna Said ,Eman Osama ,Ahmed Atif ,Amgad Deyaa ,Mohamed Tamer ,and Omar Abdelsalam
+              </p>
+              <div class="mt-16">
+                <button type="button" id="replaySideFireworksBtn" class="btn-quiet">Pop Fireworks Again</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3e. Contact Us -->
+          <div id="stab-contact" class="stab-panel mt-16">
+            <div class="card stack">
+              <div>
+                <div class="eyebrow">Settings · Contact Us</div>
+                <h3 class="mt-8">Get in Touch</h3>
+                <p class="muted mt-8">Email: support@spill-xxx.example · Phone: +XX XXX-XXX-XXXX · Address: XXX Spill Street</p>
+              </div>
+
+              <div class="divider"></div>
+
+              <form id="feedbackForm" class="stack">
+                <div class="eyebrow">Message Us / Suggest a Feature</div>
+                <select id="feedbackType">
+                  <option value="Feature Idea">Feature Idea</option>
+                  <option value="Report an Issue">Report an Issue / Complaint</option>
+                  <option value="General Message">General Message</option>
+                </select>
+                <textarea id="feedbackText" placeholder="Write a message, complaint, or a feature idea you'd love to see..." required></textarea>
+                <div class="row between">
+                  <span id="feedbackStatus" class="status"></span>
+                  <button type="submit" class="btn-primary">Send Message</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. HISTORY TAB -->
+        <div id="ptab-history" class="ptab-panel mt-16">
+          <div class="card">
+            <div class="row between">
+              <div>
+                <div class="eyebrow">History</div>
+                <h3 class="mt-8">Activity Log</h3>
+              </div>
+              <button type="button" id="clearHistoryBtn" class="btn-quiet">Clear Log</button>
+            </div>
+            <div id="historyList" class="stack mt-16"></div>
+          </div>
+        </div>
+
+        <!-- FOLLOWERS PANEL -->
+        <div id="ptab-followers" class="ptab-panel mt-16">
+          <div class="card">
+            <div class="eyebrow">Followers</div>
+            <p class="muted">People who follow your profile.</p>
+            <div id="followersList" class="stack mt-16"></div>
+          </div>
+        </div>
+
+        <!-- FOLLOWING PANEL -->
+        <div id="ptab-following" class="ptab-panel mt-16">
+          <div class="card">
+            <div class="eyebrow">Following</div>
+            <p class="muted">Accounts you currently follow.</p>
+            <div id="followingList" class="stack mt-16"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- DEDICATED PASSWORD PAGE VIEW -->
+      <section id="view-password" class="view">
+        <button type="button" id="backToEditProfileBtn" class="btn-quiet mb-12">← Back to Edit Profile</button>
+        <form id="passwordForm" class="card stack">
+          <div class="eyebrow">Security</div>
+          <h2>Change Password</h2>
+
+          <div>
+            <label class="field-label" for="origPassword">Original Password</label>
+            <input id="origPassword" type="password" placeholder="Enter your original password" required />
+          </div>
+
+          <div>
+            <label class="field-label" for="newPassword">New Password</label>
+            <input id="newPassword" type="password" minlength="4" placeholder="Enter a new password" required />
+          </div>
+
+          <div>
+            <label class="field-label" for="confirmPassword">Confirm New Password</label>
+            <input id="confirmPassword" type="password" minlength="4" placeholder="Confirm your new password" required />
+          </div>
+
+          <div class="row between">
+            <span id="passwordStatus" class="status"></span>
+            <button type="submit" class="btn-primary">Save Changes</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <!-- RIGHT SIDEBAR ("Your Corner") -->
+    <aside class="right-rail">
+      <div class="card account-summary-card">
+        <div class="eyebrow">YOUR CORNER</div>
+        <div id="rightAvatar" class="avatar-lg mt-12"></div>
+        <div id="rightName" class="summary-name mt-8">Spill Member</div>
+        <div id="rightHandle" class="muted">@spill_member</div>
+        <div class="stats-row mt-12">
+          <button type="button" id="cornerFollowersBtn" class="stat-link-btn">
+            <strong id="rightFollowers">3</strong> Followers
+          </button>
+          <button type="button" id="cornerFollowingBtn" class="stat-link-btn">
+            <strong id="rightFollowing">2</strong> Following
+          </button>
+        </div>
+        <button type="button" id="cornerEditProfileBtn" class="btn-quiet wide mt-12">Edit Profile</button>
+      </div>
+
+      <div class="editorial-card mt-16">
+        <span class="spark-badge">✳</span>
+        <p class="editorial-title">Make room for the things worth saying.</p>
+        <p class="editorial-sub">Spill · a social space for your point of view</p>
+      </div>
+
+      <footer class="rail-footer mt-16">
+        <div>Your words, your space.</div>
+        <div>© Spill</div>
+      </footer>
+    </aside>
+  </div>
+
+  <!-- Mobile Bottom Navigation (<= 760px) -->
+  <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+    <button type="button" class="mobile-nav-btn active" data-ptab="posts" aria-label="Posts">
+      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M4 6h16M4 12h16M4 18h10" />
+      </svg>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-ptab="edit-profile" aria-label="Edit Profile">
+      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M12 20h9" />
+        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+      </svg>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-ptab="settings" aria-label="Settings">
+      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+      </svg>
+    </button>
+  </nav>
+
+  <script src="app.js"></script>
+</body>
+</html>
