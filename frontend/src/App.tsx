@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   BrowserRouter,
   Link,
@@ -11,10 +11,13 @@ import {
 import { Avatar } from './components/Avatar'
 import { Icon } from './components/Icon'
 import { PostCard } from './components/PostCard'
+import { ThemeSelect } from './components/ThemeSelect'
 import { api } from './services/api'
 import { AuthProvider } from './services/auth'
+import { ThemeProvider } from './services/theme'
 import { useAuth } from './services/useAuth'
 import type { Asset, Comment, Post, PrivateUser, PublicUser, SearchResultPage, VerifyResponse } from './types'
+import { subscribePostChanges } from './services/post-sync'
 
 interface StreamState<T> {
   items: T[]
@@ -24,8 +27,39 @@ interface StreamState<T> {
   error: string | null
 }
 
+type HomeFeedSource = 'following' | 'own'
+
+interface HomeFeedSourceState {
+  itemsLoaded: boolean
+  cursor: string | null
+  hasMore: boolean
+  loading: boolean
+  error: string | null
+}
+
+interface HomeFeedState {
+  items: Post[]
+  sources: Record<HomeFeedSource, HomeFeedSourceState>
+}
+
+const HOME_FEED_SOURCES: HomeFeedSource[] = ['following', 'own']
+
 function emptyStream<T>(): StreamState<T> {
   return { items: [], cursor: null, hasMore: false, loading: true, error: null }
+}
+
+function emptyHomeFeedSource(): HomeFeedSourceState {
+  return { itemsLoaded: false, cursor: null, hasMore: true, loading: false, error: null }
+}
+
+function emptyHomeFeed(): HomeFeedState {
+  return {
+    items: [],
+    sources: {
+      following: emptyHomeFeedSource(),
+      own: emptyHomeFeedSource(),
+    },
+  }
 }
 
 function mergeUnique<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
@@ -38,8 +72,29 @@ function mergeUnique<T extends { id: string }>(existing: T[], incoming: T[]): T[
   return [...existing, ...additions]
 }
 
+function sortPosts(posts: Post[]): Post[] {
+  return [...posts].sort((left, right) => {
+    const timeDifference = Date.parse(right.createdAt) - Date.parse(left.createdAt)
+    if (Number.isFinite(timeDifference) && timeDifference !== 0) return timeDifference
+    if (left.id === right.id) return 0
+    return left.id > right.id ? -1 : 1
+  })
+}
+
+function mergeSortedPosts(existing: Post[], incoming: Post[]): Post[] {
+  return sortPosts(mergeUnique(existing, incoming))
+}
+
 function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
+}
+
+function SpillSymbol({ size }: { size: number }) {
+  return (
+    <span className="spill-symbol-slot" style={{ width: size, height: size }} aria-hidden="true">
+      <span className="wordmark-dot" style={{ transform: `scale(${size / 18})` }} />
+    </span>
+  )
 }
 
 function AppFrame() {
@@ -64,7 +119,7 @@ function AppFrame() {
           <NavLink to={`/u/${encodeURIComponent(user.username)}`} className={({ isActive }) => `nav-item ${isActive ? 'is-active' : ''}`}><Icon name="user" /><span>Profile</span></NavLink>
         </nav>
         <div className="rail-note">
-          <Icon name="spark" size={17} />
+          <SpillSymbol size={17} />
           <p>A little more signal.<br />A little less noise.</p>
         </div>
         <div className="rail-profile">
@@ -104,7 +159,7 @@ function AppFrame() {
           <Link className="text-link" to={`/u/${encodeURIComponent(user.username)}`}>View your profile <Icon name="arrow-right" size={15} /></Link>
         </div>
         <div className="right-card about-card">
-          <div className="about-mark"><Icon name="spark" size={18} /></div>
+          <div className="about-mark"><SpillSymbol size={18} /></div>
           <p>Make room for the things worth saying.</p>
           <small>Spill · a social space for your point of view</small>
         </div>
@@ -229,7 +284,7 @@ function AuthPage({ bootNotice }: { bootNotice: string | null }) {
       </section>
 
       <section className="auth-panel">
-        <div className="auth-panel-top"><span>Already a member?</span><span className="auth-status">✳ <small>Open for conversation</small></span></div>
+        <div className="auth-panel-top"><span>Already a member?</span><span className="auth-status"><SpillSymbol size={9} /><small>Open for conversation</small></span></div>
         <div className="auth-form-wrap">
           <span className="eyebrow">WELCOME TO SPILL</span>
           <h2>{step === 'email' ? 'A fresh start.' : step === 'code' ? 'Check your inbox.' : 'Make it yours.'}</h2>
@@ -284,86 +339,204 @@ function PageHeader({ eyebrow, title, trailing }: { eyebrow?: string; title: str
 
 function HomePage() {
   const { user } = useAuth()
-  const [following, setFollowing] = useState<StreamState<Post>>(emptyStream())
-  const [mine, setMine] = useState<StreamState<Post>>(emptyStream())
+  const [feed, setFeed] = useState<HomeFeedState>(emptyHomeFeed)
+  const sourceStateRef = useRef(feed.sources)
+  const inFlightSourcesRef = useRef(new Set<HomeFeedSource>())
+  const deletedPostIdsRef = useRef(new Set<string>())
+  const mountedRef = useRef(false)
+  const userId = user?.id
 
-  const loadFollowing = useCallback(async (cursor: string | null = null) => {
-    setFollowing((current) => ({ ...current, loading: true, error: null }))
+  const loadSource = useCallback(async (source: HomeFeedSource, retry = false) => {
+    if (!userId || inFlightSourcesRef.current.has(source)) return
+
+    const sourceState = sourceStateRef.current[source]
+    if (sourceState.itemsLoaded && !sourceState.hasMore) return
+    if (sourceState.error && !retry) return
+
+    const cursor = sourceState.itemsLoaded ? sourceState.cursor : null
+    inFlightSourcesRef.current.add(source)
+    const loadingState = { ...sourceState, loading: true, error: null }
+    sourceStateRef.current = { ...sourceStateRef.current, [source]: loadingState }
+    setFeed((current) => ({
+      ...current,
+      sources: { ...current.sources, [source]: loadingState },
+    }))
+
     try {
-      const page = await api.getFeed(cursor)
-      setFollowing((current) => ({
-        items: cursor ? mergeUnique(current.items, page.data) : page.data,
+      const page = source === 'following'
+        ? await api.getFeed(cursor)
+        : await api.getUserPosts(userId, cursor)
+      const nextSourceState: HomeFeedSourceState = {
+        itemsLoaded: true,
         cursor: page.pagination.nextCursor,
         hasMore: page.pagination.hasMore,
         loading: false,
         error: null,
-      }))
+      }
+      sourceStateRef.current = { ...sourceStateRef.current, [source]: nextSourceState }
+      if (mountedRef.current) {
+        const newPosts = page.data.filter((post) => !deletedPostIdsRef.current.has(post.id))
+        setFeed((current) => ({
+          items: mergeSortedPosts(current.items, newPosts),
+          sources: { ...current.sources, [source]: nextSourceState },
+        }))
+      }
     } catch (reason) {
-      setFollowing((current) => ({ ...current, loading: false, error: messageOf(reason, 'Could not load your following feed.') }))
+      const error = messageOf(
+        reason,
+        source === 'following' ? 'Could not load your following feed.' : 'Could not load your posts.',
+      )
+      const failedSourceState = { ...sourceStateRef.current[source], loading: false, error }
+      sourceStateRef.current = { ...sourceStateRef.current, [source]: failedSourceState }
+      if (mountedRef.current) {
+        setFeed((current) => ({
+          ...current,
+          sources: { ...current.sources, [source]: failedSourceState },
+        }))
+      }
+    } finally {
+      inFlightSourcesRef.current.delete(source)
     }
-  }, [])
-
-  const loadMine = useCallback(async (cursor: string | null = null) => {
-    if (!user) return
-    setMine((current) => ({ ...current, loading: true, error: null }))
-    try {
-      const page = await api.getUserPosts(user.id, cursor)
-      setMine((current) => ({
-        items: cursor ? mergeUnique(current.items, page.data) : page.data,
-        cursor: page.pagination.nextCursor,
-        hasMore: page.pagination.hasMore,
-        loading: false,
-        error: null,
-      }))
-    } catch (reason) {
-      setMine((current) => ({ ...current, loading: false, error: messageOf(reason, 'Could not load your posts.') }))
-    }
-  }, [user])
+  }, [userId])
 
   useEffect(() => {
-    void loadFollowing()
-    void loadMine()
-  }, [loadFollowing, loadMine])
+    mountedRef.current = true
+    void loadSource('following')
+    void loadSource('own')
+    return () => { mountedRef.current = false }
+  }, [loadSource])
 
-  function updatePost(next: Post, setter: typeof setFollowing) {
-    setter((current) => ({ ...current, items: current.items.map((item) => item.id === next.id ? next : item) }))
-  }
+  useEffect(() => subscribePostChanges((change) => {
+    if (change.type === 'updated') {
+      setFeed((current) => ({
+        ...current,
+        items: current.items.map((item) => item.id === change.post.id ? change.post : item),
+      }))
+    } else {
+      deletedPostIdsRef.current.add(change.postId)
+      setFeed((current) => ({
+        ...current,
+        items: current.items.filter((item) => item.id !== change.postId),
+      }))
+    }
+  }), [])
+
+  const retryFailedSources = useCallback(() => {
+    HOME_FEED_SOURCES.forEach((source) => {
+      if (sourceStateRef.current[source].error) void loadSource(source, true)
+    })
+  }, [loadSource])
+
+  const loadMoreSources = useCallback(() => {
+    HOME_FEED_SOURCES.forEach((source) => {
+      const sourceState = sourceStateRef.current[source]
+      if (sourceState.itemsLoaded && sourceState.hasMore && !sourceState.error && !sourceState.loading) {
+        void loadSource(source)
+      }
+    })
+  }, [loadSource])
 
   return (
     <main className="page-content">
       <PageHeader eyebrow="YOUR DAILY READ" title="Home" trailing={<span className="date-stamp">{new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</span>} />
-      <PostComposer user={user} onCreated={(post) => setMine((current) => ({ ...current, items: mergeUnique([post], current.items) }))} />
+      <PostComposer user={user} onCreated={(post) => setFeed((current) => ({
+        ...current,
+        items: mergeSortedPosts([post], current.items),
+      }))} />
 
-      <section className="feed-section" aria-labelledby="following-heading">
+      <section className="feed-section" aria-labelledby="feed-heading">
         <div className="section-heading">
-          <div><span className="eyebrow">THE PEOPLE YOU FOLLOW</span><h2 id="following-heading">From your circle</h2></div>
+          <div><span className="eyebrow">YOUR CIRCLE AND YOUR WORDS</span><h2 id="feed-heading">Your feed</h2></div>
           <span className="section-mark"><Icon name="users" size={18} /></span>
         </div>
-        <StreamContent
-          stream={following}
-          onRetry={() => void loadFollowing()}
-          onMore={() => void loadFollowing(following.cursor)}
-          emptyTitle="A little quiet here."
-          emptyCopy="When people you follow share a thought, it will find its way here."
-          onPostChange={(post) => updatePost(post, setFollowing)}
-        />
-      </section>
-
-      <section className="feed-section own-feed-section" aria-labelledby="mine-heading">
-        <div className="section-heading">
-          <div><span className="eyebrow">YOUR WORDS</span><h2 id="mine-heading">Your posts</h2></div>
-          <span className="section-mark section-mark--warm"><Icon name="user" size={18} /></span>
-        </div>
-        <StreamContent
-          stream={mine}
-          onRetry={() => void loadMine()}
-          onMore={() => void loadMine(mine.cursor)}
-          emptyTitle="Your story starts here."
-          emptyCopy="Write the first post you want to see on your profile."
-          onPostChange={(post) => updatePost(post, setMine)}
+        <HomeFeedContent
+          feed={feed}
+          onRetry={retryFailedSources}
+          onLoadMore={loadMoreSources}
+          onPostChange={(post) => setFeed((current) => ({
+            ...current,
+            items: current.items.map((item) => item.id === post.id ? post : item),
+          }))}
         />
       </section>
     </main>
+  )
+}
+
+function HomeFeedContent({
+  feed,
+  onRetry,
+  onLoadMore,
+  onPostChange,
+}: {
+  feed: HomeFeedState
+  onRetry: () => void
+  onLoadMore: () => void
+  onPostChange: (post: Post) => void
+}) {
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const sources = HOME_FEED_SOURCES.map((source) => ({
+    name: source === 'following' ? 'followed users’ posts' : 'your posts',
+    state: feed.sources[source],
+  }))
+  const errors = sources.filter(({ state }) => state.error)
+  const isLoading = sources.some(({ state }) => state.loading)
+  const isInitialLoading = sources.some(({ state }) => !state.itemsLoaded && !state.error)
+  const canLoadMore = sources.some(({ state }) => (
+    state.itemsLoaded && state.hasMore && !state.loading && !state.error
+  ))
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current
+    if (!sentinel || !canLoadMore || typeof IntersectionObserver === 'undefined') return
+
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) onLoadMore()
+    }, { rootMargin: '300px 0px' })
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [
+    canLoadMore,
+    feed.items.length,
+    feed.sources.following.cursor,
+    feed.sources.own.cursor,
+    onLoadMore,
+  ])
+
+  if (!feed.items.length && isInitialLoading) return <LoadingBlock label="Gathering the latest…" />
+  if (!feed.items.length && errors.length) {
+    return (
+      <>
+        {errors.map(({ name, state }) => (
+          <ErrorBlock
+            key={name}
+            message={`Could not load ${name}: ${state.error}`}
+            onRetry={onRetry}
+          />
+        ))}
+      </>
+    )
+  }
+  if (!feed.items.length) {
+    return <EmptyBlock title="A little quiet here." copy="When you or people you follow share a thought, it will find its way here." />
+  }
+
+  return (
+    <>
+      {errors.map(({ name, state }) => (
+        <ErrorBlock
+          key={name}
+          message={`Could not load ${name}: ${state.error}`}
+          onRetry={onRetry}
+          compact
+        />
+      ))}
+      <div className="post-list">
+        {feed.items.map((post) => <PostCard key={post.id} post={post} onChange={onPostChange} />)}
+      </div>
+      {isLoading && <LoadingBlock label="Gathering more posts…" />}
+      {canLoadMore && <div ref={sentinelRef} aria-hidden="true" style={{ height: 1 }} />}
+    </>
   )
 }
 
@@ -406,6 +579,7 @@ function PostComposer({ user, onCreated }: { user: PrivateUser | null; onCreated
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [progress, setProgress] = useState('')
+  const [previews, setPreviews] = useState<Map<File, string>>(() => new Map())
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -433,6 +607,8 @@ function PostComposer({ user, onCreated }: { user: PrivateUser | null; onCreated
       setBody('')
       setFiles([])
       setUploaded(new Map())
+      previews.forEach((url) => URL.revokeObjectURL(url))
+      setPreviews(new Map())
     } catch (reason) {
       setError(messageOf(reason, 'Could not publish this post.'))
     } finally {
@@ -450,10 +626,22 @@ function PostComposer({ user, onCreated }: { user: PrivateUser | null; onCreated
       {files.length > 0 && (
         <div className="composer-files">
           {files.map((file, index) => (
-            <span key={`${file.name}-${file.lastModified}-${index}`} className="file-chip">
-              <Icon name="image" size={15} />{file.name}
+            <span key={`${file.name}-${file.lastModified}-${index}`} className="file-preview">
+              {previews.get(file)
+                ? <img src={previews.get(file)} alt="" />
+                : <Icon name="image" size={15} />}
+              <span className="file-preview-name">{file.name}</span>
               {uploaded.has(file) && <span className="file-ready">Ready</span>}
-              <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))}><Icon name="close" size={14} /></button>
+              <button type="button" aria-label={`Remove ${file.name}`} onClick={() => {
+                const preview = previews.get(file)
+                if (preview) URL.revokeObjectURL(preview)
+                setPreviews((current) => {
+                  const next = new Map(current)
+                  next.delete(file)
+                  return next
+                })
+                setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))
+              }}><Icon name="close" size={14} /></button>
             </span>
           ))}
         </div>
@@ -469,13 +657,18 @@ function PostComposer({ user, onCreated }: { user: PrivateUser | null; onCreated
             multiple
             onChange={(event) => {
               const picked = Array.from(event.target.files ?? [])
-              if (files.length + picked.length > 10) {
-                setError('A post can include up to 10 images. Remove an image before adding more.')
+              if (files.length + picked.length > 4) {
+                setError('A post can include up to 4 images. Remove an image before adding more.')
                 event.target.value = ''
                 return
               }
               setError(null)
               setFiles((current) => [...current, ...picked])
+              setPreviews((current) => {
+                const next = new Map(current)
+                picked.forEach((file) => next.set(file, URL.createObjectURL(file)))
+                return next
+              })
               event.target.value = ''
             }}
           />
@@ -495,6 +688,20 @@ function SearchPage() {
   const [result, setResult] = useState<SearchResultPage | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => subscribePostChanges((change) => {
+    setResult((current) => {
+      if (!current) return current
+      if (type !== 'posts') return current
+      if (change.type === 'deleted') {
+        return { ...current, data: current.data.filter((item) => item.id !== change.postId) as SearchResultPage['data'] }
+      }
+      return {
+        ...current,
+        data: (current.data as Post[]).map((item) => item.id === change.post.id ? change.post : item) as SearchResultPage['data'],
+      }
+    })
+  }), [type])
 
   async function search(nextCursor?: string | null) {
     if (!query.trim()) {
@@ -575,6 +782,80 @@ function UserResult({ user }: { user: PublicUser }) {
   )
 }
 
+function UserListDialog({
+  title,
+  profile,
+  mode,
+  onClose,
+}: {
+  title: string
+  profile: PublicUser
+  mode: 'followers' | 'following'
+  onClose: () => void
+}) {
+  const [stream, setStream] = useState<StreamState<PublicUser>>(emptyStream())
+
+  const load = useCallback(async (cursor: string | null = null) => {
+    setStream((current) => ({ ...current, loading: true, error: null }))
+    try {
+      const page = mode === 'followers'
+        ? await api.getFollowers(profile.id, cursor)
+        : await api.getFollowing(profile.id, cursor)
+      setStream((current) => ({
+        items: cursor ? mergeUnique(current.items, page.data) : page.data,
+        cursor: page.pagination.nextCursor,
+        hasMore: page.pagination.hasMore,
+        loading: false,
+        error: null,
+      }))
+    } catch (reason) {
+      setStream((current) => ({
+        ...current,
+        loading: false,
+        error: messageOf(reason, `Could not load ${mode}.`),
+      }))
+    }
+  }, [mode, profile.id])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose()
+    }}>
+      <section className="dialog-card user-list-dialog" role="dialog" aria-modal="true" aria-labelledby="user-list-title">
+        <div className="dialog-head">
+          <h2 id="user-list-title">{title}</h2>
+          <button type="button" className="icon-button" aria-label={`Close ${title}`} onClick={onClose}><Icon name="close" /></button>
+        </div>
+        {stream.loading && !stream.items.length && <LoadingBlock label={`Loading ${title.toLowerCase()}…`} />}
+        {stream.error && !stream.items.length && <ErrorBlock message={stream.error} onRetry={() => void load()} />}
+        {!stream.loading && !stream.error && !stream.items.length && (
+          <EmptyBlock title={`No ${title.toLowerCase()} yet.`} copy="This list is currently empty." compact />
+        )}
+        {!!stream.items.length && (
+          <div className="user-list-items">
+            {stream.items.map((user) => (
+              <Link key={user.id} className="user-result" to={`/u/${encodeURIComponent(user.username)}`} onClick={onClose}>
+                <Avatar user={user} size="large" />
+                <span className="user-result-copy"><strong>{user.displayName}</strong><small>@{user.username}</small></span>
+                <Icon name="arrow-right" size={17} />
+              </Link>
+            ))}
+          </div>
+        )}
+        {stream.hasMore && (
+          <button type="button" className="button button--quiet load-more" onClick={() => void load(stream.cursor)} disabled={stream.loading}>
+            {stream.loading ? 'Loading…' : 'Load more'}
+          </button>
+        )}
+      </section>
+    </div>
+  )
+}
+
 function CommentResult({ comment }: { comment: Comment }) {
   return (
     <Link className="comment-result" to={`/p/${encodeURIComponent(comment.postId)}`}>
@@ -600,15 +881,48 @@ function mergeSearchData(
 
 function ProfilePage() {
   const { username = '' } = useParams()
-  const { user: currentUser } = useAuth()
+  const { user: currentUser, updateCurrentUser } = useAuth()
   const [profile, setProfile] = useState<PublicUser | null>(null)
   const [posts, setPosts] = useState<StreamState<Post>>(emptyStream())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [followState, setFollowState] = useState<boolean | null>(null)
   const [followBusy, setFollowBusy] = useState(false)
+  const [followChecking, setFollowChecking] = useState(false)
+  const [followCheckFailed, setFollowCheckFailed] = useState(false)
   const [followError, setFollowError] = useState<string | null>(null)
+  const followRequestInFlight = useRef(false)
+  const currentUserId = currentUser?.id
   const ownProfile = currentUser?.username.toLowerCase() === username.toLowerCase()
+  const [editing, setEditing] = useState(false)
+  const [displayName, setDisplayName] = useState('')
+  const [avatarFile, setAvatarFile] = useState<File | null>(null)
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null)
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [profileError, setProfileError] = useState<string | null>(null)
+  const [listMode, setListMode] = useState<'followers' | 'following' | null>(null)
+
+  const lookupFollowing = useCallback(async (targetUserId: string, viewerId: string) => {
+    let cursor: string | null = null
+    do {
+      const page = await api.getFollowers(targetUserId, cursor)
+      if (page.data.some((candidate) => candidate.id === viewerId)) return true
+      cursor = page.pagination.hasMore ? page.pagination.nextCursor : null
+    } while (cursor)
+    return false
+  }, [])
+
+  useEffect(() => subscribePostChanges((change) => {
+    setPosts((current) => {
+      if (change.type === 'deleted') {
+        return { ...current, items: current.items.filter((item) => item.id !== change.postId) }
+      }
+      return {
+        ...current,
+        items: current.items.map((item) => item.id === change.post.id ? change.post : item),
+      }
+    })
+  }), [])
 
   const loadProfilePosts = useCallback(async (
     person: PublicUser,
@@ -640,10 +954,32 @@ function ProfilePage() {
     setProfile(null)
     setPosts(emptyStream())
     setFollowState(null)
+    setFollowCheckFailed(false)
+    setFollowChecking(false)
+    setFollowError(null)
     api.getProfile(username)
       .then((person) => {
         if (!active) return
         setProfile(person)
+        setDisplayName(person.displayName)
+        if (currentUserId && person.id !== currentUserId) {
+          setFollowChecking(true)
+          void lookupFollowing(person.id, currentUserId)
+            .then((following) => {
+              if (active) setFollowState(following)
+            })
+            .catch(() => {
+              if (active) {
+                setFollowCheckFailed(true)
+                setFollowError('Could not check this follow relationship.')
+              }
+            })
+            .finally(() => {
+              if (active) setFollowChecking(false)
+            })
+        } else {
+          setFollowState(null)
+        }
         void loadProfilePosts(person, null, () => active)
       })
       .catch((reason: unknown) => {
@@ -653,19 +989,97 @@ function ProfilePage() {
         if (active) setLoading(false)
       })
     return () => { active = false }
-  }, [username, loadProfilePosts])
+  }, [username, loadProfilePosts, currentUserId, lookupFollowing])
+
+  async function retryFollowCheck() {
+    if (!profile || !currentUser || followChecking) return
+    setFollowChecking(true)
+    setFollowCheckFailed(false)
+    setFollowError(null)
+    try {
+      setFollowState(await lookupFollowing(profile.id, currentUser.id))
+    } catch (reason) {
+      setFollowCheckFailed(true)
+      setFollowError(messageOf(reason, 'Could not check this follow relationship.'))
+    } finally {
+      setFollowChecking(false)
+    }
+  }
 
   async function toggleFollow() {
-    if (!profile || followBusy) return
+    if (!profile || followState === null || followRequestInFlight.current) return
+    const previousState = followState
+    followRequestInFlight.current = true
     setFollowBusy(true)
     setFollowError(null)
     try {
-      const result = await api.follow(profile.id, followState !== true)
+      const result = await api.follow(profile.id, !previousState)
+      const countDelta = result.following === previousState ? 0 : result.following ? 1 : -1
       setFollowState(result.following)
+      if (countDelta !== 0) {
+        setProfile((current) => current
+          ? { ...current, followerCount: Math.max(0, current.followerCount + countDelta) }
+          : current)
+        if (currentUser) {
+          updateCurrentUser({
+            ...currentUser,
+            followingCount: Math.max(0, currentUser.followingCount + countDelta),
+          })
+        }
+      }
     } catch (reason) {
+      setFollowState(previousState)
       setFollowError(messageOf(reason, 'Could not update follow status.'))
     } finally {
+      followRequestInFlight.current = false
       setFollowBusy(false)
+    }
+  }
+
+  function openEditProfile() {
+    if (!profile || !currentUser) return
+    setDisplayName(profile.displayName)
+    setAvatarFile(null)
+    setAvatarPreview(null)
+    setProfileError(null)
+    setEditing(true)
+  }
+
+  async function saveProfile(event: FormEvent) {
+    event.preventDefault()
+    if (!currentUser) return
+    if (!displayName.trim()) {
+      setProfileError('Display name is required.')
+      return
+    }
+    setProfileBusy(true)
+    setProfileError(null)
+    try {
+      let avatarAssetId: string | null | undefined
+      if (avatarFile) {
+        const asset = await api.uploadImage(avatarFile, 'avatar')
+        avatarAssetId = asset.id
+      }
+      const updated = await api.updateMe({
+        displayName: displayName.trim(),
+        ...(avatarAssetId ? { avatarAssetId } : {}),
+      })
+      updateCurrentUser(updated)
+      setProfile({
+        id: updated.id,
+        username: updated.username,
+        displayName: updated.displayName,
+        avatarUrl: updated.avatarUrl,
+        role: updated.role,
+        followerCount: updated.followerCount,
+        followingCount: updated.followingCount,
+        createdAt: updated.createdAt,
+      })
+      setEditing(false)
+    } catch (reason) {
+      setProfileError(messageOf(reason, 'Could not update your profile.'))
+    } finally {
+      setProfileBusy(false)
     }
   }
 
@@ -674,22 +1088,27 @@ function ProfilePage() {
 
   return (
     <main className="page-content">
-      <PageHeader eyebrow="A SPILL PROFILE" title="People" trailing={<span className="profile-id">#{profile.username}</span>} />
+      <PageHeader eyebrow="A SPILL PROFILE" title="People" trailing={<span className="profile-id">@{profile.username}</span>} />
       <section className="profile-card">
         <div className="profile-cover"><span>SPILL / PROFILE</span></div>
         <div className="profile-main">
           <Avatar user={profile} size="large" />
-          {!ownProfile && (
-            <button className={`button ${followState ? 'button--quiet' : 'button--primary'} profile-follow`} type="button" onClick={() => void toggleFollow()} disabled={followBusy}>
-              {followBusy ? 'Updating…' : followState ? 'Following' : 'Follow'}{!followState && <Icon name="plus" size={16} />}
+          {ownProfile ? (
+            <button className="button button--quiet profile-follow" type="button" onClick={openEditProfile}>
+              Edit profile
+            </button>
+          ) : (
+            <button className={`button ${followState ? 'button--quiet' : 'button--primary'} profile-follow`} type="button" onClick={() => followState === null ? void retryFollowCheck() : void toggleFollow()} disabled={followBusy || followChecking}>
+              {followBusy ? 'Updating…' : followState === null ? followChecking ? 'Checking…' : 'Retry status' : followState ? 'Following' : 'Follow'}{followState === false && <Icon name="plus" size={16} />}
             </button>
           )}
           <h2>{profile.displayName}</h2>
           <p className="profile-handle">@{profile.username}{profile.role === 'admin' && <span className="role-pill">Admin</span>}</p>
           <div className="profile-stats">
-            <span><strong>{profile.followerCount}</strong> followers</span><span><strong>{profile.followingCount}</strong> following</span>
+            <button type="button" className="profile-stat-button" onClick={() => setListMode('followers')}><strong>{profile.followerCount}</strong> followers</button>
+            <button type="button" className="profile-stat-button" onClick={() => setListMode('following')}><strong>{profile.followingCount}</strong> following</button>
           </div>
-          {!ownProfile && followState === null && <small className="api-limitation">Follow state isn’t included in profile reads. Use Follow to sync your state.</small>}
+          {!ownProfile && followState === null && !followCheckFailed && <small className="api-limitation">Checking your follow status…</small>}
           {followError && <p className="inline-error" role="alert">{followError}</p>}
         </div>
       </section>
@@ -697,12 +1116,66 @@ function ProfilePage() {
         <div className="section-heading"><div><span className="eyebrow">A TIMELINE IN THEIR OWN WORDS</span><h2>Posts</h2></div></div>
         <StreamContent stream={posts} onRetry={() => void loadProfilePosts(profile)} onMore={() => void loadProfilePosts(profile, posts.cursor)} emptyTitle="No posts yet." emptyCopy="When they share something, it will show up here." onPostChange={(post) => setPosts((current) => ({ ...current, items: current.items.map((item) => item.id === post.id ? post : item) }))} />
       </section>
+      {editing && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setEditing(false)
+        }}>
+          <section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="edit-profile-title">
+            <div className="dialog-head">
+              <h2 id="edit-profile-title">Edit profile</h2>
+              <button type="button" className="icon-button" aria-label="Close" onClick={() => setEditing(false)}><Icon name="close" /></button>
+            </div>
+            <form className="profile-edit-form" onSubmit={(event) => void saveProfile(event)}>
+              <label>Display name
+                <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={50} required />
+              </label>
+              <label className="avatar-upload">Avatar
+                <span className="avatar-upload-preview">
+                  {avatarPreview
+                    ? <img src={avatarPreview} alt="" />
+                    : <Avatar user={profile} size="large" />}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0] ?? null
+                    setAvatarFile(file)
+                    if (avatarPreview) URL.revokeObjectURL(avatarPreview)
+                    setAvatarPreview(file ? URL.createObjectURL(file) : null)
+                  }}
+                />
+              </label>
+              <div className="profile-appearance">
+                <span className="profile-appearance-label">Appearance</span>
+                <ThemeSelect />
+              </div>
+              {profileError && <p className="inline-error" role="alert">{profileError}</p>}
+              <div className="dialog-actions">
+                <button type="button" className="button button--quiet" onClick={() => setEditing(false)} disabled={profileBusy}>Cancel</button>
+                <button type="submit" className="button button--primary" disabled={profileBusy || !displayName.trim()}>
+                  {profileBusy ? 'Saving…' : 'Save changes'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+      {listMode && (
+        <UserListDialog
+          title={listMode === 'followers' ? 'Followers' : 'Following'}
+          profile={profile}
+          mode={listMode}
+          onClose={() => setListMode(null)}
+        />
+      )}
     </main>
   )
 }
 
 function PostDetailPage() {
   const { postId = '' } = useParams()
+  const navigate = useNavigate()
   const { user } = useAuth()
   const [post, setPost] = useState<Post | null>(null)
   const [postLoading, setPostLoading] = useState(true)
@@ -711,6 +1184,14 @@ function PostDetailPage() {
   const [commentBody, setCommentBody] = useState('')
   const [commentBusy, setCommentBusy] = useState(false)
   const [commentError, setCommentError] = useState<string | null>(null)
+
+  useEffect(() => subscribePostChanges((change) => {
+    if (change.type === 'deleted' && change.postId === postId) {
+      navigate('/', { replace: true })
+    } else if (change.type === 'updated' && change.post.id === postId) {
+      setPost(change.post)
+    }
+  }), [navigate, postId])
 
   const loadComments = useCallback(async (
     cursor: string | null = null,
@@ -790,7 +1271,13 @@ function PostDetailPage() {
           <div className="section-heading"><div><span className="eyebrow">ADD YOUR VOICE</span><h2>Comments <span className="count-badge">{post.commentCount}</span></h2></div></div>
           <form className="comment-composer" onSubmit={(event) => void addComment(event)}>
             <Avatar user={user} size="small" />
-            <input value={commentBody} onChange={(event) => setCommentBody(event.target.value)} placeholder="Leave a thoughtful comment…" aria-label="Comment text"  />
+            <input
+              value={commentBody}
+              onChange={(event) => setCommentBody(event.target.value.slice(0, 1000))}
+              maxLength={1000}
+              placeholder="Leave a thoughtful comment…"
+              aria-label="Comment text"
+            />
             <button className="send-button" type="submit" disabled={commentBusy || !commentBody.trim()} aria-label="Send comment"><Icon name="send" size={18} /></button>
           </form>
           {commentError && <p className="inline-error" role="alert">{commentError}</p>}
@@ -810,15 +1297,38 @@ function PostDetailPage() {
 }
 
 function CommentCard({ comment, canDelete, onDelete }: { comment: Comment; canDelete: boolean; onDelete: () => void }) {
+  const [deleteOpen, setDeleteOpen] = useState(false)
   return (
-    <article className="comment-card">
-      <Avatar user={comment.author} size="small" />
-      <div className="comment-content">
-        <div className="comment-author"><strong>{comment.author?.displayName ?? 'Spill member'}</strong><span>@{comment.author?.username ?? 'unknown'}</span><time>{new Date(comment.createdAt).toLocaleDateString()}</time></div>
-        <p>{comment.body}</p>
-      </div>
-      {canDelete && <button className="text-button comment-delete" type="button" onClick={onDelete}>Delete</button>}
-    </article>
+    <>
+      <article className="comment-card">
+        <Avatar user={comment.author} size="small" />
+        <div className="comment-content">
+          <div className="comment-author"><strong>{comment.author?.displayName ?? 'Spill member'}</strong><span>@{comment.author?.username ?? 'unknown'}</span><time>{new Date(comment.createdAt).toLocaleDateString()}</time></div>
+          <p>{comment.body}</p>
+        </div>
+        {canDelete && <button className="text-button comment-delete" type="button" onClick={() => setDeleteOpen(true)}>Delete</button>}
+      </article>
+      {deleteOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setDeleteOpen(false)
+        }}>
+          <section className="dialog-card" role="alertdialog" aria-modal="true" aria-labelledby={`delete-comment-title-${comment.id}`}>
+            <div className="dialog-head">
+              <h2 id={`delete-comment-title-${comment.id}`}>Delete this comment?</h2>
+              <button type="button" className="icon-button" aria-label="Close delete dialog" onClick={() => setDeleteOpen(false)}><Icon name="close" /></button>
+            </div>
+            <p className="muted-copy">This comment will be removed and cannot be restored.</p>
+            <div className="dialog-actions">
+              <button type="button" className="button button--quiet" onClick={() => setDeleteOpen(false)}>Cancel</button>
+              <button type="button" className="button button--danger" onClick={() => {
+                onDelete()
+                setDeleteOpen(false)
+              }}>Delete comment</button>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -829,7 +1339,7 @@ function LoadingBlock({ label }: { label: string }) {
 function EmptyBlock({ title, copy, compact = false }: { title: string; copy: string; compact?: boolean }) {
   return (
     <div className={`state-card state-card--empty ${compact ? 'state-card--compact' : ''}`}>
-      <span className="empty-mark"><Icon name="spark" size={18} /></span>
+      <span className="empty-mark"><SpillSymbol size={18} /></span>
       <strong>{title}</strong><p>{copy}</p>
     </div>
   )
@@ -850,10 +1360,12 @@ function NotFoundPage() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <AppFrame />
-      </AuthProvider>
-    </BrowserRouter>
+    <ThemeProvider>
+      <BrowserRouter>
+        <AuthProvider>
+          <AppFrame />
+        </AuthProvider>
+      </BrowserRouter>
+    </ThemeProvider>
   )
 }

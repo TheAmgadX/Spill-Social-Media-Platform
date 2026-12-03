@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../services/api'
 import type { Post } from '../types'
 import { Avatar } from './Avatar'
 import { Icon } from './Icon'
+import { useAuth } from '../services/useAuth'
+import { publishPostChange } from '../services/post-sync'
 
 function timeAgo(value: string): string {
   const date = new Date(value)
@@ -21,15 +23,23 @@ function timeAgo(value: string): string {
 export function PostCard({
   post: initialPost,
   onChange,
+  onDeleted,
 }: {
   post: Post
   onChange: (post: Post) => void
+  onDeleted?: (postId: string) => void
 }) {
+  const { user } = useAuth()
   const post = initialPost
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
   const [quote, setQuote] = useState('')
+  const [editOpen, setEditOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [editBody, setEditBody] = useState(post.body)
+  const shareInFlight = useRef(false)
+  const canManage = user?.id === post.authorId || user?.role === 'admin'
 
   function update(next: Post) {
     onChange(next)
@@ -55,15 +65,60 @@ export function PostCard({
   }
 
   async function share() {
+    if (busy || shareInFlight.current) return
+    shareInFlight.current = true
+    setBusy(true)
+    setError(null)
+    let shareSucceeded = false
+    try {
+      const share = await api.sharePost(post.id, quote.trim())
+      shareSucceeded = true
+      setQuote('')
+      setShareOpen(false)
+      const refreshedPost = await api.getPost(share.postId)
+      update(refreshedPost)
+      publishPostChange({ type: 'updated', post: refreshedPost })
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : 'Could not share this post.'
+      setError(shareSucceeded
+        ? `Shared successfully, but the post could not be refreshed: ${message}`
+        : message)
+    } finally {
+      shareInFlight.current = false
+      setBusy(false)
+    }
+  }
+
+  async function saveEdit(event: FormEvent) {
+    event.preventDefault()
+    if (!editBody.trim()) {
+      setError('A post cannot be empty.')
+      return
+    }
     setBusy(true)
     setError(null)
     try {
-      await api.sharePost(post.id, quote.trim())
-      update({ ...post, shareCount: post.shareCount + 1 })
-      setQuote('')
-      setShareOpen(false)
+      const next = await api.updatePost(post.id, editBody.trim())
+      update(next)
+      publishPostChange({ type: 'updated', post: next })
+      setEditOpen(false)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not share this post.')
+      setError(reason instanceof Error ? reason.message : 'Could not update this post.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deletePost() {
+    setBusy(true)
+    setError(null)
+    try {
+      await api.deletePost(post.id)
+      publishPostChange({ type: 'deleted', postId: post.id })
+      onDeleted?.(post.id)
+      setDeleteOpen(false)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not delete this post.')
     } finally {
       setBusy(false)
     }
@@ -88,7 +143,18 @@ export function PostCard({
             {authorSummary}
           </Link>
         ) : <div className="author-link">{authorSummary}</div>}
-        {author?.role === 'admin' && <span className="role-pill">Admin</span>}
+        <span className="post-head-actions">
+          {author?.role === 'admin' && <span className="role-pill">Admin</span>}
+          {canManage && (
+            <>
+              <button type="button" className="text-button post-manage-button" onClick={() => {
+                setEditBody(post.body)
+                setEditOpen(true)
+              }}>Edit</button>
+              <button type="button" className="text-button post-manage-button post-delete-button" onClick={() => setDeleteOpen(true)}>Delete</button>
+            </>
+          )}
+        </span>
       </header>
 
       <p className="post-body">{post.body}</p>
@@ -155,6 +221,61 @@ export function PostCard({
               <button type="button" className="button button--quiet" onClick={() => setShareOpen(false)}>Cancel</button>
               <button type="button" className="button button--primary" onClick={() => void share()} disabled={busy}>
                 {busy ? 'Sharing…' : 'Share post'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {editOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setEditOpen(false)
+        }}>
+          <section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby={`edit-title-${post.id}`}>
+            <div className="dialog-head">
+              <h2 id={`edit-title-${post.id}`}>Edit post</h2>
+              <button type="button" className="icon-button" aria-label="Close edit dialog" onClick={() => setEditOpen(false)}>
+                <Icon name="close" />
+              </button>
+            </div>
+            <form onSubmit={(event) => void saveEdit(event)}>
+              <textarea
+                value={editBody}
+                onChange={(event) => setEditBody(event.target.value)}
+                rows={6}
+                maxLength={2000}
+                aria-label="Post text"
+              />
+              <small className="character-count">{editBody.length} / 2000</small>
+              {error && <p className="inline-error" role="alert">{error}</p>}
+              <div className="dialog-actions">
+                <button type="button" className="button button--quiet" onClick={() => setEditOpen(false)} disabled={busy}>Cancel</button>
+                <button type="submit" className="button button--primary" disabled={busy || !editBody.trim()}>
+                  {busy ? 'Saving…' : 'Save changes'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {deleteOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setDeleteOpen(false)
+        }}>
+          <section className="dialog-card" role="alertdialog" aria-modal="true" aria-labelledby={`delete-title-${post.id}`}>
+            <div className="dialog-head">
+              <h2 id={`delete-title-${post.id}`}>Delete this post?</h2>
+              <button type="button" className="icon-button" aria-label="Close delete dialog" onClick={() => setDeleteOpen(false)}>
+                <Icon name="close" />
+              </button>
+            </div>
+            <p className="muted-copy">This removes the post and cannot be undone.</p>
+            {error && <p className="inline-error" role="alert">{error}</p>}
+            <div className="dialog-actions">
+              <button type="button" className="button button--quiet" onClick={() => setDeleteOpen(false)} disabled={busy}>Cancel</button>
+              <button type="button" className="button button--danger" onClick={() => void deletePost()} disabled={busy}>
+                {busy ? 'Deleting…' : 'Delete post'}
               </button>
             </div>
           </section>

@@ -14,7 +14,6 @@ export type IconName =
   | 'close'
   | 'send'
   | 'logout'
-  | 'spark'
   | 'users'
 
 export function Icon({
@@ -49,7 +48,6 @@ export function Icon({
     close: <><path d="m18 6-12 12M6 6l12 12" /></>,
     send: <><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></>,
     logout: <><path d="M10 17l5-5-5-5M15 12H3" /><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7" /></>,
-    spark: <><path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3Z" /><path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z" /></>,
     users: <><circle cx="9" cy="8" r="3" /><path d="M3 20c.5-3 2.5-4.5 6-4.5s5.5 1.5 6 4.5M16 5.5a3 3 0 0 1 0 5.8M18 15.5c1.8.6 2.8 2.1 3 4.5" /></>,
   }
 

@@ -32,6 +32,17 @@ export class ApiError extends Error {
   }
 }
 
+function normalizePage<T>(page: Page<T> | null | undefined): Page<T> {
+  return {
+    data: Array.isArray(page?.data) ? page.data : [],
+    pagination: {
+      nextCursor: page?.pagination?.nextCursor ?? null,
+      limit: page?.pagination?.limit ?? 20,
+      hasMore: page?.pagination?.hasMore ?? false,
+    },
+  }
+}
+
 export function setAccessToken(token: string | null): void {
   accessToken = token
 }
@@ -176,11 +187,13 @@ export const api = {
   },
 
   getFeed(cursor?: string | null): Promise<Page<Post>> {
-    return request(`/feed${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+    return request<Page<Post> | null>(`/feed${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
   },
 
   getUserPosts(userId: string, cursor?: string | null): Promise<Page<Post>> {
-    return request(`/users/${encodeURIComponent(userId)}/posts${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+    return request<Page<Post> | null>(`/users/${encodeURIComponent(userId)}/posts${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
   },
 
   getPost(postId: string): Promise<Post> {
@@ -214,7 +227,8 @@ export const api = {
   },
 
   getComments(postId: string, cursor?: string | null): Promise<Page<Comment>> {
-    return request(`/posts/${encodeURIComponent(postId)}/comments${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+    return request<Page<Comment> | null>(`/posts/${encodeURIComponent(postId)}/comments${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
   },
 
   createComment(postId: string, body: string): Promise<Comment> {
@@ -229,7 +243,15 @@ export const api = {
   },
 
   search(q: string, type: 'users' | 'posts' | 'comments', cursor?: string | null): Promise<SearchResultPage> {
-    return request(`/search${queryString({ q, type, cursor: cursor ?? undefined, limit: 20 })}`)
+    return request<SearchResultPage | null>(`/search${queryString({ q, type, cursor: cursor ?? undefined, limit: 20 })}`)
+      .then((page) => ({
+        data: Array.isArray(page?.data) ? page.data : [],
+        pagination: {
+          nextCursor: page?.pagination?.nextCursor ?? null,
+          limit: page?.pagination?.limit ?? 20,
+          hasMore: page?.pagination?.hasMore ?? false,
+        },
+      }))
   },
 
   async follow(userId: string, following: boolean): Promise<{ following: boolean }> {
@@ -239,14 +261,16 @@ export const api = {
   },
 
   getFollowers(userId: string, cursor?: string | null): Promise<Page<PublicUser>> {
-    return request(`/users/${encodeURIComponent(userId)}/followers${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+    return request<Page<PublicUser> | null>(`/users/${encodeURIComponent(userId)}/followers${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
   },
 
   getFollowing(userId: string, cursor?: string | null): Promise<Page<PublicUser>> {
-    return request(`/users/${encodeURIComponent(userId)}/following${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+    return request<Page<PublicUser> | null>(`/users/${encodeURIComponent(userId)}/following${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
   },
 
-  async uploadImage(file: File): Promise<Asset> {
+  async uploadImage(file: File, kind: 'post_image' | 'avatar' = 'post_image'): Promise<Asset> {
     if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
       throw new Error('Choose a JPEG, PNG, or WebP image.')
     }
@@ -256,7 +280,7 @@ export const api = {
 
     const created = await request<{ assetId: string; presignedPutUrl: string }>('/assets', {
       method: 'POST',
-      body: JSON.stringify({ mimeType: file.type, sizeBytes: file.size }),
+      body: JSON.stringify({ mimeType: file.type, sizeBytes: file.size, kind }),
     })
 
     let uploadResponse: Response

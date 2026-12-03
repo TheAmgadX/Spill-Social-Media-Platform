@@ -6,6 +6,7 @@ export interface AuthContextValue {
   loading: boolean
   notice: string | null
   establishSession: (token: string) => Promise<void>
+  updateCurrentUser: (user: PrivateUser) => void
   signOut: () => Promise<void>
   dismissNotice: () => void
 }
