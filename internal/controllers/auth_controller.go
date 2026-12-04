@@ -78,23 +78,71 @@ func (c *AuthController) RequestCode(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Verify handles POST /auth/verify.
-func (c *AuthController) Verify(w http.ResponseWriter, r *http.Request) {
+func setRefreshTokenCookie(w http.ResponseWriter, r *http.Request, token string) {
+	if token == "" {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "refresh_token",
+		Value:    token,
+		Path:     "/auth",
+		HttpOnly: true,
+		Secure:   r.TLS != nil,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func decodeVerifyRequest(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	var req VerifyRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		views.WriteProblem(w, r, http.StatusUnprocessableEntity, "invalid request body")
-		return
+		return "", "", false
 	}
 
 	trimmedEmail := strings.TrimSpace(req.Email)
 	trimmedCode := strings.TrimSpace(req.Code)
 	if trimmedEmail == "" || len(trimmedCode) != 6 {
 		views.WriteProblem(w, r, http.StatusUnprocessableEntity, "email and 6-digit code are required")
+		return "", "", false
+	}
+	return trimmedEmail, trimmedCode, true
+}
+
+func writeAuthResult(w http.ResponseWriter, r *http.Request, result *services.VerifyResult) {
+	if result.IsNewUser {
+		writeJSON(w, http.StatusOK, views.VerifyCodeResponse{
+			Action:           "signup",
+			NewUser:          true,
+			SignupToken:      result.SignupToken,
+			SignupTokenSnake: result.SignupToken,
+		})
+		return
+	}
+
+	setRefreshTokenCookie(w, r, result.RefreshToken)
+	writeJSON(w, http.StatusOK, views.VerifyCodeResponse{
+		Action:            "login",
+		NewUser:           false,
+		AccessToken:       result.AccessToken,
+		RefreshToken:      result.RefreshToken,
+		AccessTokenSnake:  result.AccessToken,
+		RefreshTokenSnake: result.RefreshToken,
+	})
+}
+
+// Verify handles POST /auth/verify.
+func (c *AuthController) Verify(w http.ResponseWriter, r *http.Request) {
+	trimmedEmail, trimmedCode, ok := decodeVerifyRequest(w, r)
+	if !ok {
 		return
 	}
 
 	result, err := c.authService.VerifyCode(r.Context(), trimmedEmail, trimmedCode, r.UserAgent())
 	if err != nil {
+		if errors.Is(err, services.ErrAccountDeleted) {
+			views.WriteProblem(w, r, http.StatusForbidden, err.Error())
+			return
+		}
 		if errors.Is(err, services.ErrTooManyAttempts) {
 			views.WriteProblem(w, r, http.StatusUnauthorized, err.Error())
 			return
@@ -107,36 +155,35 @@ func (c *AuthController) Verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if result.IsNewUser {
-		writeJSON(w, http.StatusOK, views.VerifyCodeResponse{
-			Action:           "signup",
-			NewUser:          true,
-			SignupToken:      result.SignupToken,
-			SignupTokenSnake: result.SignupToken,
-		})
+	writeAuthResult(w, r, result)
+}
+
+// Restore handles POST /auth/restore.
+func (c *AuthController) Restore(w http.ResponseWriter, r *http.Request) {
+	trimmedEmail, trimmedCode, ok := decodeVerifyRequest(w, r)
+	if !ok {
 		return
 	}
 
-	// Set refresh token cookie
-	if result.RefreshToken != "" {
-		http.SetCookie(w, &http.Cookie{
-			Name:     "refresh_token",
-			Value:    result.RefreshToken,
-			Path:     "/auth",
-			HttpOnly: true,
-			Secure:   r.TLS != nil,
-			SameSite: http.SameSiteStrictMode,
-		})
+	result, err := c.authService.RestoreAccount(r.Context(), trimmedEmail, trimmedCode, r.UserAgent())
+	if err != nil {
+		if errors.Is(err, services.ErrTooManyAttempts) {
+			views.WriteProblem(w, r, http.StatusUnauthorized, err.Error())
+			return
+		}
+		if errors.Is(err, services.ErrInvalidCredentials) {
+			views.WriteProblem(w, r, http.StatusUnauthorized, "invalid or expired verification code")
+			return
+		}
+		if errors.Is(err, services.ErrNotFound) {
+			views.WriteProblem(w, r, http.StatusNotFound, "account not found")
+			return
+		}
+		views.WriteProblem(w, r, http.StatusInternalServerError, "account restoration failed")
+		return
 	}
 
-	writeJSON(w, http.StatusOK, views.VerifyCodeResponse{
-		Action:            "login",
-		NewUser:           false,
-		AccessToken:       result.AccessToken,
-		RefreshToken:      result.RefreshToken,
-		AccessTokenSnake:  result.AccessToken,
-		RefreshTokenSnake: result.RefreshToken,
-	})
+	writeAuthResult(w, r, result)
 }
 
 // Signup handles POST /auth/signup.

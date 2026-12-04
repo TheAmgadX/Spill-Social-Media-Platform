@@ -14,14 +14,16 @@ import (
 
 type callCountingUserRepo struct {
 	*FakeUserRepo
-	getByIDCalls   int
-	getByNameCalls int
-	updateCalls    int
-	followCalls    int
-	unfollowCalls  int
-	isFollowCalls  int
-	followersCalls int
-	followingCalls int
+	getByIDCalls    int
+	getByNameCalls  int
+	updateCalls     int
+	followCalls     int
+	unfollowCalls   int
+	isFollowCalls   int
+	followersCalls  int
+	followingCalls  int
+	softDeleteCalls int
+	purgeCalls      int
 }
 
 func newCallCountingUserRepo() *callCountingUserRepo {
@@ -63,6 +65,16 @@ func (c *callCountingUserRepo) GetFollowers(ctx context.Context, followeeID stri
 func (c *callCountingUserRepo) GetFollowing(ctx context.Context, followerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
 	c.followingCalls++
 	return c.FakeUserRepo.GetFollowing(ctx, followerID, limit, cursorTime, cursorID)
+}
+
+func (c *callCountingUserRepo) SoftDeleteUser(ctx context.Context, id string) error {
+	c.softDeleteCalls++
+	return c.FakeUserRepo.SoftDeleteUser(ctx, id)
+}
+
+func (c *callCountingUserRepo) PurgeDeletedUsers(ctx context.Context, cutoff time.Time, limit int) (*models.PurgeUsersResult, error) {
+	c.purgeCalls++
+	return c.FakeUserRepo.PurgeDeletedUsers(ctx, cutoff, limit)
 }
 
 func TestUserService_ValidateGetProfileAndGetMe(t *testing.T) {
@@ -321,5 +333,23 @@ func TestUserService_FailFastZeroRepoCalls(t *testing.T) {
 	}
 	if repo.followingCalls != 0 {
 		t.Errorf("expected 0 repo following calls, got %d", repo.followingCalls)
+	}
+
+	// 8. DeleteMe invalid userID -> 0 repo calls
+	err = svc.DeleteMe(ctx, "invalid-user-uuid")
+	if !errors.Is(err, services.ErrValidation) {
+		t.Fatalf("expected ErrValidation on invalid userID in DeleteMe, got %v", err)
+	}
+	if repo.softDeleteCalls != 0 {
+		t.Errorf("expected 0 repo softDelete calls, got %d", repo.softDeleteCalls)
+	}
+
+	// ValidateDeleteMe directly
+	if _, err := services.ValidateDeleteMe("not-a-uuid"); !errors.Is(err, services.ErrValidation) {
+		t.Errorf("expected ErrValidation from ValidateDeleteMe, got %v", err)
+	}
+	validID := uuid.NewString()
+	if got, err := services.ValidateDeleteMe(validID); err != nil || got != validID {
+		t.Errorf("expected ValidateDeleteMe(%q) to succeed, got %q, %v", validID, got, err)
 	}
 }

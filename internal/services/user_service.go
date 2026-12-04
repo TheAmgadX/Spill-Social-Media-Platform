@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/models"
+	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/storage"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/views"
 )
 
@@ -14,6 +16,8 @@ type UserRepository interface {
 	GetUserByUsername(ctx context.Context, username string) (*models.UserDetail, error)
 	GetUserByID(ctx context.Context, id string) (*models.UserDetail, error)
 	UpdateUserProfile(ctx context.Context, id string, displayName *string, avatarAssetID *string, clearAvatar bool) (*models.UserDetail, error)
+	SoftDeleteUser(ctx context.Context, id string) error
+	PurgeDeletedUsers(ctx context.Context, cutoff time.Time, limit int) (*models.PurgeUsersResult, error)
 	Follow(ctx context.Context, followerID, followeeID string) (bool, error)
 	Unfollow(ctx context.Context, followerID, followeeID string) (bool, error)
 	GetFollowers(ctx context.Context, followeeID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
@@ -23,6 +27,8 @@ type UserRepository interface {
 type UserService struct {
 	repo                 UserRepository
 	storagePublicBaseURL string
+	storageClient        storage.StorageClient
+	indexer              SearchIndexer
 }
 
 func NewUserService(repo UserRepository, storagePublicBaseURL string) *UserService {
@@ -30,6 +36,16 @@ func NewUserService(repo UserRepository, storagePublicBaseURL string) *UserServi
 		repo:                 repo,
 		storagePublicBaseURL: storagePublicBaseURL,
 	}
+}
+
+// SetIndexer attaches an optional SearchIndexer to sync profile updates and deletions.
+func (s *UserService) SetIndexer(indexer SearchIndexer) {
+	s.indexer = indexer
+}
+
+// SetStorageClient attaches an optional StorageClient to remove asset objects on permanent user deletion.
+func (s *UserService) SetStorageClient(client storage.StorageClient) {
+	s.storageClient = client
 }
 
 func (s *UserService) AssetURL(storageKey *string) *string {
@@ -109,6 +125,10 @@ func (s *UserService) UpdateMe(ctx context.Context, userID string, displayName *
 		}
 		return nil, fmt.Errorf("%w: %s", ErrValidation, err.Error())
 	}
+
+	runIndexHook(s.indexer, "index user "+u.ID, func(idxCtx context.Context) error {
+		return s.indexer.IndexUser(idxCtx, u.ID, u.Username, u.DisplayName)
+	})
 
 	res := views.PrivateUserResponse{
 		ID:             u.ID,
@@ -282,4 +302,119 @@ func (s *UserService) GetFollowing(ctx context.Context, targetUserID string, lim
 			HasMore:    hasMore,
 		},
 	}, nil
+}
+
+// DeleteMe soft-deletes the authenticated user, revokes active refresh tokens,
+// and removes the user from the search index.
+func (s *UserService) DeleteMe(ctx context.Context, userID string) error {
+	cleanUserID, err := ValidateDeleteMe(userID)
+	if err != nil {
+		return err
+	}
+
+	if err := s.repo.SoftDeleteUser(ctx, cleanUserID); err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	runIndexHook(s.indexer, "delete user "+cleanUserID, func(idxCtx context.Context) error {
+		return s.indexer.DeleteUser(idxCtx, cleanUserID)
+	})
+	return nil
+}
+
+// CleanupDeletedUsers permanently deletes soft-deleted users whose deleted_at
+// is older than the retention window, removing their storage objects and search documents.
+func (s *UserService) CleanupDeletedUsers(ctx context.Context, retention time.Duration) (int, error) {
+	if retention <= 0 {
+		retention = 24 * time.Hour
+	}
+
+	cutoff := time.Now().Add(-retention)
+	totalDeleted := 0
+
+	for {
+		res, err := s.repo.PurgeDeletedUsers(ctx, cutoff, 100)
+		if err != nil {
+			return totalDeleted, err
+		}
+		if res == nil || len(res.DeletedUserIDs) == 0 {
+			break
+		}
+
+		totalDeleted += len(res.DeletedUserIDs)
+
+		if s.storageClient != nil && len(res.AssetsToDelete) > 0 {
+			bucketKeys := make(map[string][]string)
+			for _, a := range res.AssetsToDelete {
+				bucketKeys[a.Bucket] = append(bucketKeys[a.Bucket], a.StorageKey)
+			}
+			for bucket, keys := range bucketKeys {
+				if err := s.storageClient.DeleteObjects(ctx, bucket, keys); err != nil {
+					log.Printf("[UserCleanup] Error deleting storage objects from bucket %s: %v", bucket, err)
+				}
+			}
+		}
+
+		if s.indexer != nil {
+			for _, uid := range res.DeletedUserIDs {
+				userID := uid
+				runIndexHook(s.indexer, "delete user "+userID, func(idxCtx context.Context) error {
+					return s.indexer.DeleteUser(idxCtx, userID)
+				})
+			}
+			for _, pid := range res.DeletedPostIDs {
+				postID := pid
+				runIndexHook(s.indexer, "delete post "+postID, func(idxCtx context.Context) error {
+					return s.indexer.DeletePost(idxCtx, postID)
+				})
+			}
+			for _, cid := range res.DeletedCommentIDs {
+				commentID := cid
+				runIndexHook(s.indexer, "delete comment "+commentID, func(idxCtx context.Context) error {
+					return s.indexer.DeleteComment(idxCtx, commentID)
+				})
+			}
+		}
+	}
+
+	return totalDeleted, nil
+}
+
+// StartCleanupJob launches a background goroutine that permanently purges expired
+// soft-deleted users once on startup and then on every interval tick (default 24h).
+func (s *UserService) StartCleanupJob(ctx context.Context, interval, retention time.Duration) {
+	if interval <= 0 {
+		interval = 24 * time.Hour
+	}
+	if retention <= 0 {
+		retention = 24 * time.Hour
+	}
+
+	runPass := func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		count, err := s.CleanupDeletedUsers(cleanupCtx, retention)
+		if err != nil {
+			log.Printf("[UserCleanup] Job error: %v", err)
+		} else if count > 0 {
+			log.Printf("[UserCleanup] Permanently deleted %d expired soft-deleted user(s)", count)
+		}
+	}
+
+	ticker := time.NewTicker(interval)
+	go func() {
+		defer ticker.Stop()
+		runPass()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runPass()
+			}
+		}
+	}()
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/config"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/controllers"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/db"
+	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/elasticsearch"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/mailer"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/middleware"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/models"
@@ -60,12 +61,29 @@ func main() {
 
 	authService := services.NewAuthService(repo, emailMailer, cfg)
 	userService := services.NewUserService(repo, cfg.StoragePublicBaseURL)
+	userService.SetStorageClient(storageClient)
 	postService := services.NewPostService(repo, cfg.StoragePublicBaseURL)
 	commentService := services.NewCommentService(repo, cfg.StoragePublicBaseURL)
 	assetService := services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL)
-	searchService := services.NewSearchService(repo, cfg.StoragePublicBaseURL)
+
+	var searchService *services.SearchService
+	if cfg.ElasticsearchURL != "" {
+		esClient := elasticsearch.NewClient(cfg.ElasticsearchURL, cfg.ElasticsearchAPIKey, cfg.ElasticsearchIndexPrefix, cfg.ElasticsearchRefreshOnWrite)
+		authService.SetIndexer(esClient)
+		userService.SetIndexer(esClient)
+		postService.SetIndexer(esClient)
+		commentService.SetIndexer(esClient)
+		searchService = services.NewSearchServiceWithEngine(repo, cfg.StoragePublicBaseURL, esClient)
+
+		go backfillElasticsearch(ctx, repo, esClient)
+		log.Printf("[Elasticsearch] Enabled (%s, prefix=%s)", cfg.ElasticsearchURL, cfg.ElasticsearchIndexPrefix)
+	} else {
+		searchService = services.NewSearchService(repo, cfg.StoragePublicBaseURL)
+		log.Println("[Search] ELASTICSEARCH_URL not set; using PostgreSQL full-text search")
+	}
 
 	assetService.StartCleanupJob(ctx, 5*time.Minute)
+	userService.StartCleanupJob(ctx, cfg.UserCleanupInterval, cfg.UserRetentionPeriod)
 
 	authController := controllers.NewAuthController(authService, cfg.JWTSecret)
 	userController := controllers.NewUserController(userService)
@@ -189,4 +207,37 @@ func main() {
 		}
 		log.Println("Server gracefully stopped.")
 	}
+}
+
+func backfillElasticsearch(ctx context.Context, repo *models.Repository, esClient *elasticsearch.Client) {
+	syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if err := esClient.EnsureIndexes(syncCtx); err != nil {
+		log.Printf("[Elasticsearch] Index initialization warning: %v", err)
+		return
+	}
+
+	posts, err := repo.ListPostsForIndex(syncCtx)
+	if err != nil {
+		log.Printf("[Elasticsearch] Failed listing posts for backfill: %v", err)
+	} else if err := esClient.BulkIndexPosts(syncCtx, posts); err != nil {
+		log.Printf("[Elasticsearch] Posts backfill warning: %v", err)
+	}
+
+	users, err := repo.ListUsersForIndex(syncCtx)
+	if err != nil {
+		log.Printf("[Elasticsearch] Failed listing users for backfill: %v", err)
+	} else if err := esClient.BulkIndexUsers(syncCtx, users); err != nil {
+		log.Printf("[Elasticsearch] Users backfill warning: %v", err)
+	}
+
+	comments, err := repo.ListCommentsForIndex(syncCtx)
+	if err != nil {
+		log.Printf("[Elasticsearch] Failed listing comments for backfill: %v", err)
+	} else if err := esClient.BulkIndexComments(syncCtx, comments); err != nil {
+		log.Printf("[Elasticsearch] Comments backfill warning: %v", err)
+	}
+
+	log.Printf("[Elasticsearch] Backfill completed (posts=%d, users=%d, comments=%d)", len(posts), len(users), len(comments))
 }

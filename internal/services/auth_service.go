@@ -31,6 +31,7 @@ type AuthRepository interface {
 	MarkCodeConsumed(ctx context.Context, id string) error
 	FindUserByEmail(ctx context.Context, email string) (*models.User, error)
 	FindUserByID(ctx context.Context, id string) (*models.User, error)
+	RestoreUser(ctx context.Context, id string) (*models.User, error)
 	IsUsernameTaken(ctx context.Context, username string) (bool, error)
 	CreateUser(ctx context.Context, username, email, displayName string, birthdate time.Time, role string) (*models.User, error)
 	CreateRefreshToken(ctx context.Context, userID, tokenHash string, userAgent *string, expiresAt time.Time) error
@@ -41,9 +42,10 @@ type AuthRepository interface {
 }
 
 type AuthService struct {
-	repo   AuthRepository
-	mailer mailer.Mailer
-	cfg    *config.Config
+	repo    AuthRepository
+	mailer  mailer.Mailer
+	cfg     *config.Config
+	indexer SearchIndexer
 }
 
 func NewAuthService(repo AuthRepository, m mailer.Mailer, cfg *config.Config) *AuthService {
@@ -52,6 +54,11 @@ func NewAuthService(repo AuthRepository, m mailer.Mailer, cfg *config.Config) *A
 		mailer: m,
 		cfg:    cfg,
 	}
+}
+
+// SetIndexer attaches an optional SearchIndexer to index newly signed-up users.
+func (s *AuthService) SetIndexer(indexer SearchIndexer) {
+	s.indexer = indexer
 }
 
 type VerifyResult struct {
@@ -111,67 +118,90 @@ func (s *AuthService) RequestCode(ctx context.Context, rawEmail string) error {
 	return nil
 }
 
-// VerifyCode verifies the latest unconsumed, unexpired code for an email.
-func (s *AuthService) VerifyCode(ctx context.Context, rawEmail string, rawCode string, userAgent string) (*VerifyResult, error) {
+// verifyAndConsumeOTP validates, verifies, and atomically consumes the latest active OTP code.
+func (s *AuthService) verifyAndConsumeOTP(ctx context.Context, rawEmail, rawCode, userAgent string) (string, string, error) {
 	normalizedEmail, code, cleanUA, err := ValidateVerifyCode(rawEmail, rawCode, userAgent)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 
 	activeCode, err := s.repo.GetLatestActiveCode(ctx, normalizedEmail)
 	if err != nil {
 		if errors.Is(err, models.ErrNotFound) {
-			return nil, ErrInvalidCredentials
+			return "", "", ErrInvalidCredentials
 		}
-		return nil, err
+		return "", "", err
 	}
 
 	// Brute-force protection: reject when attempts >= 5
 	if activeCode.Attempts >= int16(s.cfg.OTPMaxAttempts) {
-		return nil, ErrTooManyAttempts
+		return "", "", ErrTooManyAttempts
 	}
 
 	// Constant-time HMAC comparison
 	if !auth.VerifyOTP(code, s.cfg.OTPHMACKey, activeCode.CodeHash) {
 		_ = s.repo.IncrementAttempts(ctx, activeCode.ID)
-		return nil, ErrInvalidCredentials
+		return "", "", ErrInvalidCredentials
 	}
 
 	// Mark code as consumed atomically
 	if err := s.repo.MarkCodeConsumed(ctx, activeCode.ID); err != nil {
 		if errors.Is(err, models.ErrNotFound) {
-			return nil, ErrInvalidCredentials
+			return "", "", ErrInvalidCredentials
 		}
-		return nil, fmt.Errorf("failed to consume code: %w", err)
+		return "", "", fmt.Errorf("failed to consume code: %w", err)
 	}
 
-	// Check if user already exists
+	return normalizedEmail, cleanUA, nil
+}
+
+// issueSessionTokens generates an access JWT and persists a new opaque refresh token.
+func (s *AuthService) issueSessionTokens(ctx context.Context, user *models.User, cleanUA string) (string, string, error) {
+	accessToken, err := auth.GenerateAccessToken(user.ID, user.Role, s.cfg.JWTSecret, s.cfg.JWTIssuer, s.cfg.AccessTokenTTL)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to generate access token: %w", err)
+	}
+
+	rawRefreshToken, err := auth.GenerateRefreshToken()
+	if err != nil {
+		return "", "", fmt.Errorf("failed to generate refresh token: %w", err)
+	}
+
+	tokenHash := auth.HashRefreshToken(rawRefreshToken)
+	var ua *string
+	if cleanUA != "" {
+		ua = &cleanUA
+	}
+	expiresAt := time.Now().Add(s.cfg.RefreshTokenTTL)
+
+	if err := s.repo.CreateRefreshToken(ctx, user.ID, tokenHash, ua, expiresAt); err != nil {
+		return "", "", fmt.Errorf("failed to persist refresh token: %w", err)
+	}
+
+	return accessToken, rawRefreshToken, nil
+}
+
+// VerifyCode verifies the latest unconsumed, unexpired code for an email.
+func (s *AuthService) VerifyCode(ctx context.Context, rawEmail string, rawCode string, userAgent string) (*VerifyResult, error) {
+	normalizedEmail, cleanUA, err := s.verifyAndConsumeOTP(ctx, rawEmail, rawCode, userAgent)
+	if err != nil {
+		return nil, err
+	}
+
+	// Check if user already exists (including soft-deleted users)
 	user, err := s.repo.FindUserByEmail(ctx, normalizedEmail)
 	if err != nil && !errors.Is(err, models.ErrNotFound) {
 		return nil, err
 	}
 
 	if user != nil {
-		// Existing user: generate access and refresh tokens
-		accessToken, err := auth.GenerateAccessToken(user.ID, user.Role, s.cfg.JWTSecret, s.cfg.JWTIssuer, s.cfg.AccessTokenTTL)
+		if user.DeletedAt != nil {
+			return nil, ErrAccountDeleted
+		}
+
+		accessToken, rawRefreshToken, err := s.issueSessionTokens(ctx, user, cleanUA)
 		if err != nil {
-			return nil, fmt.Errorf("failed to generate access token: %w", err)
-		}
-
-		rawRefreshToken, err := auth.GenerateRefreshToken()
-		if err != nil {
-			return nil, fmt.Errorf("failed to generate refresh token: %w", err)
-		}
-
-		tokenHash := auth.HashRefreshToken(rawRefreshToken)
-		var ua *string
-		if cleanUA != "" {
-			ua = &cleanUA
-		}
-		expiresAt := time.Now().Add(s.cfg.RefreshTokenTTL)
-
-		if err := s.repo.CreateRefreshToken(ctx, user.ID, tokenHash, ua, expiresAt); err != nil {
-			return nil, fmt.Errorf("failed to persist refresh token: %w", err)
+			return nil, err
 		}
 
 		return &VerifyResult{
@@ -191,6 +221,49 @@ func (s *AuthService) VerifyCode(ctx context.Context, rawEmail string, rawCode s
 	return &VerifyResult{
 		IsNewUser:   true,
 		SignupToken: signupToken,
+	}, nil
+}
+
+// RestoreAccount continues the OTP login workflow: verifies the code and, if the user exists
+// and is soft-deleted, clears deleted_at before issuing session tokens.
+func (s *AuthService) RestoreAccount(ctx context.Context, rawEmail string, rawCode string, userAgent string) (*VerifyResult, error) {
+	normalizedEmail, cleanUA, err := s.verifyAndConsumeOTP(ctx, rawEmail, rawCode, userAgent)
+	if err != nil {
+		return nil, err
+	}
+
+	user, err := s.repo.FindUserByEmail(ctx, normalizedEmail)
+	if err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+
+	if user.DeletedAt != nil {
+		restored, err := s.repo.RestoreUser(ctx, user.ID)
+		if err != nil {
+			if errors.Is(err, models.ErrNotFound) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+		user = restored
+		runIndexHook(s.indexer, "index restored user "+user.ID, func(idxCtx context.Context) error {
+			return s.indexer.IndexUser(idxCtx, user.ID, user.Username, user.DisplayName)
+		})
+	}
+
+	accessToken, rawRefreshToken, err := s.issueSessionTokens(ctx, user, cleanUA)
+	if err != nil {
+		return nil, err
+	}
+
+	return &VerifyResult{
+		IsNewUser:    false,
+		User:         user,
+		AccessToken:  accessToken,
+		RefreshToken: rawRefreshToken,
 	}, nil
 }
 
@@ -214,28 +287,15 @@ func (s *AuthService) Signup(ctx context.Context, signupToken, username, display
 		return nil, nil, err
 	}
 
-	// Issue access JWT
-	accessToken, err := auth.GenerateAccessToken(user.ID, user.Role, s.cfg.JWTSecret, s.cfg.JWTIssuer, s.cfg.AccessTokenTTL)
+	// Issue access JWT and refresh token
+	accessToken, rawRefreshToken, err := s.issueSessionTokens(ctx, user, cleanUA)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to generate access token: %w", err)
+		return nil, nil, err
 	}
 
-	// Issue refresh token
-	rawRefreshToken, err := auth.GenerateRefreshToken()
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to generate refresh token: %w", err)
-	}
-
-	tokenHash := auth.HashRefreshToken(rawRefreshToken)
-	var ua *string
-	if cleanUA != "" {
-		ua = &cleanUA
-	}
-	expiresAt := time.Now().Add(s.cfg.RefreshTokenTTL)
-
-	if err := s.repo.CreateRefreshToken(ctx, user.ID, tokenHash, ua, expiresAt); err != nil {
-		return nil, nil, fmt.Errorf("failed to persist refresh token: %w", err)
-	}
+	runIndexHook(s.indexer, "index user "+user.ID, func(idxCtx context.Context) error {
+		return s.indexer.IndexUser(idxCtx, user.ID, user.Username, user.DisplayName)
+	})
 
 	return &AuthTokens{
 		AccessToken:  accessToken,

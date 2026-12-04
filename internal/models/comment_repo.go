@@ -103,7 +103,7 @@ SELECT c.id, c.post_id, c.author_id, c.body, c.created_at, c.edited_at,
 FROM public.comments c
 JOIN public.users u ON u.id = c.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
-WHERE c.post_id = $1 AND c.deleted_at IS NULL
+WHERE c.post_id = $1 AND c.deleted_at IS NULL AND u.deleted_at IS NULL
   AND (c.created_at, c.id) > ($2, $3::uuid)
 ORDER BY c.created_at ASC, c.id ASC
 LIMIT $4;`
@@ -115,7 +115,7 @@ SELECT c.id, c.post_id, c.author_id, c.body, c.created_at, c.edited_at,
 FROM public.comments c
 JOIN public.users u ON u.id = c.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
-WHERE c.post_id = $1 AND c.deleted_at IS NULL
+WHERE c.post_id = $1 AND c.deleted_at IS NULL AND u.deleted_at IS NULL
 ORDER BY c.created_at ASC, c.id ASC
 LIMIT $2;`
 		rows, err = r.db.Query(ctx, query, postID, limit)

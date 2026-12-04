@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -11,10 +13,12 @@ import (
 
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/auth"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/config"
+	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/elasticsearch"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/mailer"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/models"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/services"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/storage"
+	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/views"
 	"github.com/google/uuid"
 )
 
@@ -123,7 +127,17 @@ func (f *FakeAuthRepo) FindUserByEmail(ctx context.Context, email string) (*mode
 func (f *FakeAuthRepo) FindUserByID(ctx context.Context, id string) (*models.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if u, ok := f.users[id]; ok && u.DeletedAt == nil {
+		return u, nil
+	}
+	return nil, models.ErrNotFound
+}
+
+func (f *FakeAuthRepo) RestoreUser(ctx context.Context, id string) (*models.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if u, ok := f.users[id]; ok {
+		u.DeletedAt = nil
 		return u, nil
 	}
 	return nil, models.ErrNotFound
@@ -229,9 +243,13 @@ func (f *FakeAuthRepo) RevokeRefreshTokenByHash(ctx context.Context, tokenHash s
 }
 
 type FakeUserRepo struct {
-	mu        sync.Mutex
-	users     map[string]*models.UserDetail
-	followers map[string]map[string]time.Time // followeeID -> followerID -> createdAt
+	mu          sync.Mutex
+	users       map[string]*models.UserDetail
+	followers   map[string]map[string]time.Time // followeeID -> followerID -> createdAt
+	purgedCalls int
+	purgeQueue  []*models.PurgeUsersResult
+	purgeErr    error
+	softDelErr  error
 }
 
 func newFakeUserRepo() *FakeUserRepo {
@@ -245,7 +263,7 @@ func (f *FakeUserRepo) GetUserByUsername(ctx context.Context, username string) (
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, u := range f.users {
-		if strings.EqualFold(u.Username, username) {
+		if strings.EqualFold(u.Username, username) && u.DeletedAt == nil {
 			return u, nil
 		}
 	}
@@ -255,7 +273,7 @@ func (f *FakeUserRepo) GetUserByUsername(ctx context.Context, username string) (
 func (f *FakeUserRepo) GetUserByID(ctx context.Context, id string) (*models.UserDetail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if u, ok := f.users[id]; ok {
+	if u, ok := f.users[id]; ok && u.DeletedAt == nil {
 		return u, nil
 	}
 	return nil, models.ErrNotFound
@@ -265,7 +283,7 @@ func (f *FakeUserRepo) UpdateUserProfile(ctx context.Context, id string, display
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	u, ok := f.users[id]
-	if !ok {
+	if !ok || u.DeletedAt != nil {
 		return nil, models.ErrNotFound
 	}
 	if displayName != nil {
@@ -351,6 +369,46 @@ func (f *FakeUserRepo) GetFollowing(ctx context.Context, followerID string, limi
 				if len(res) >= limit {
 					break
 				}
+			}
+		}
+	}
+	return res, nil
+}
+
+func (f *FakeUserRepo) SoftDeleteUser(ctx context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.softDelErr != nil {
+		return f.softDelErr
+	}
+	u, ok := f.users[id]
+	if !ok || u.DeletedAt != nil {
+		return models.ErrNotFound
+	}
+	now := time.Now()
+	u.DeletedAt = &now
+	return nil
+}
+
+func (f *FakeUserRepo) PurgeDeletedUsers(ctx context.Context, cutoff time.Time, limit int) (*models.PurgeUsersResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.purgedCalls++
+	if f.purgeErr != nil {
+		return nil, f.purgeErr
+	}
+	if len(f.purgeQueue) > 0 {
+		res := f.purgeQueue[0]
+		f.purgeQueue = f.purgeQueue[1:]
+		return res, nil
+	}
+	res := &models.PurgeUsersResult{}
+	for id, u := range f.users {
+		if u.DeletedAt != nil && !u.DeletedAt.After(cutoff) {
+			res.DeletedUserIDs = append(res.DeletedUserIDs, id)
+			delete(f.users, id)
+			if len(res.DeletedUserIDs) >= limit {
+				break
 			}
 		}
 	}
@@ -691,6 +749,48 @@ func (f *FakeSearchRepo) SearchPosts(ctx context.Context, q string, currentUserI
 
 func (f *FakeSearchRepo) SearchComments(ctx context.Context, q string, limit, offset int) ([]*models.CommentDetail, error) {
 	return f.comments, nil
+}
+
+func (f *FakeSearchRepo) GetPostsByIDs(ctx context.Context, ids []string, currentUserID *string) ([]*models.PostDetail, error) {
+	byID := make(map[string]*models.PostDetail, len(f.posts))
+	for _, p := range f.posts {
+		byID[p.ID] = p
+	}
+	var out []*models.PostDetail
+	for _, id := range ids {
+		if p, ok := byID[id]; ok {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (f *FakeSearchRepo) GetUsersByIDs(ctx context.Context, ids []string) ([]*models.UserDetail, error) {
+	byID := make(map[string]*models.UserDetail, len(f.users))
+	for _, u := range f.users {
+		byID[u.ID] = u
+	}
+	var out []*models.UserDetail
+	for _, id := range ids {
+		if u, ok := byID[id]; ok {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+func (f *FakeSearchRepo) GetCommentsByIDs(ctx context.Context, ids []string) ([]*models.CommentDetail, error) {
+	byID := make(map[string]*models.CommentDetail, len(f.comments))
+	for _, c := range f.comments {
+		byID[c.ID] = c
+	}
+	var out []*models.CommentDetail
+	for _, id := range ids {
+		if c, ok := byID[id]; ok {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 type MockStorageClient struct {
@@ -1808,5 +1908,455 @@ func TestServices_TargetedBranchCoverage(t *testing.T) {
 		if err != nil || !sC.Pagination.HasMore || sC.Pagination.NextCursor == nil {
 			t.Fatalf("expected nextCursor on comments search, got %+v", sC)
 		}
+	})
+
+	// 7. SearchService backed by Elasticsearch client
+	t.Run("SearchService_WithElasticsearch", func(t *testing.T) {
+		esServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/spill_posts/_search":
+				_, _ = w.Write([]byte(`{"hits":{"hits":[{"_id":"p2"},{"_id":"p1"}]}}`))
+			case "/spill_users/_search":
+				_, _ = w.Write([]byte(`{"hits":{"hits":[{"_id":"u1"}]}}`))
+			case "/spill_comments/_search":
+				_, _ = w.Write([]byte(`{"hits":{"hits":[{"_id":"c1"}]}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer esServer.Close()
+
+		repo := &FakeSearchRepo{
+			users: []*models.UserDetail{
+				{ID: "u1", Username: "amgad_dev", DisplayName: "Amgad Emara", CreatedAt: time.Now()},
+			},
+			posts: []*models.PostDetail{
+				{Post: models.Post{ID: "p1", AuthorID: "u1", Body: "First post", CreatedAt: time.Now()}, AuthorUsername: "amgad_dev", AuthorCreatedAt: time.Now()},
+				{Post: models.Post{ID: "p2", AuthorID: "u1", Body: "Elasticsearch rank 1", CreatedAt: time.Now()}, AuthorUsername: "amgad_dev", AuthorCreatedAt: time.Now()},
+			},
+			comments: []*models.CommentDetail{
+				{Comment: models.Comment{ID: "c1", PostID: "p1", AuthorID: "u1", Body: "Great post", CreatedAt: time.Now()}, AuthorUsername: "amgad_dev", AuthorCreatedAt: time.Now()},
+			},
+		}
+
+		esClient := elasticsearch.NewClient(esServer.URL, "", "spill", false)
+		svc := services.NewSearchServiceWithEngine(repo, "https://storage.local", esClient)
+
+		resP, err := svc.Search(ctx, "elasticsearch", "posts", nil, 10, "")
+		if err != nil {
+			t.Fatalf("ES posts search failed: %v", err)
+		}
+		postsData, ok := resP.Data.([]views.PostResponse)
+		if !ok || len(postsData) != 2 || postsData[0].ID != "p2" {
+			t.Fatalf("expected [p2 p1] preserving ES ranking, got %+v", resP.Data)
+		}
+
+		resU, err := svc.Search(ctx, "amg", "users", nil, 10, "")
+		if err != nil {
+			t.Fatalf("ES users search failed: %v", err)
+		}
+		usersData, ok := resU.Data.([]views.PublicUserResponse)
+		if !ok || len(usersData) != 1 || usersData[0].ID != "u1" {
+			t.Fatalf("expected [u1], got %+v", resU.Data)
+		}
+
+		resC, err := svc.Search(ctx, "great", "comments", nil, 10, "")
+		if err != nil {
+			t.Fatalf("ES comments search failed: %v", err)
+		}
+		commentsData, ok := resC.Data.([]views.CommentResponse)
+		if !ok || len(commentsData) != 1 || commentsData[0].ID != "c1" {
+			t.Fatalf("expected [c1], got %+v", resC.Data)
+		}
+	})
+}
+
+type fakeSearchIndexer struct {
+	mu              sync.Mutex
+	indexedUsers    []string
+	deletedUsers    []string
+	deletedPosts    []string
+	deletedComments []string
+}
+
+func (f *fakeSearchIndexer) IndexPost(ctx context.Context, id, body string) error { return nil }
+func (f *fakeSearchIndexer) DeletePost(ctx context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedPosts = append(f.deletedPosts, id)
+	return nil
+}
+func (f *fakeSearchIndexer) IndexUser(ctx context.Context, id, username, displayName string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.indexedUsers = append(f.indexedUsers, id)
+	return nil
+}
+func (f *fakeSearchIndexer) DeleteUser(ctx context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedUsers = append(f.deletedUsers, id)
+	return nil
+}
+func (f *fakeSearchIndexer) IndexComment(ctx context.Context, id, postID, body string) error {
+	return nil
+}
+func (f *fakeSearchIndexer) DeleteComment(ctx context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedComments = append(f.deletedComments, id)
+	return nil
+}
+
+type fakeStorageClient struct {
+	mu           sync.Mutex
+	deletedCalls map[string][]string
+	deleteErr    error
+}
+
+func (f *fakeStorageClient) CreateSignedUploadURL(ctx context.Context, bucket, objectKey string) (string, error) {
+	return "", nil
+}
+func (f *fakeStorageClient) VerifyObject(ctx context.Context, bucket, objectKey string, expectedSize int64) error {
+	return nil
+}
+func (f *fakeStorageClient) DeleteObjects(ctx context.Context, bucket string, objectKeys []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deletedCalls == nil {
+		f.deletedCalls = make(map[string][]string)
+	}
+	f.deletedCalls[bucket] = append(f.deletedCalls[bucket], objectKeys...)
+	return f.deleteErr
+}
+
+func extractOTP(body string) string {
+	for _, w := range strings.Fields(body) {
+		if len(w) == 6 {
+			allDigits := true
+			for _, ch := range w {
+				if ch < '0' || ch > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return w
+			}
+		}
+	}
+	return ""
+}
+
+func TestAuthService_RestoreAccount_Unit(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{
+		JWTSecret:         []byte("01234567890123456789012345678901"),
+		JWTIssuer:         "test-issuer",
+		AccessTokenTTL:    15 * time.Minute,
+		RefreshTokenTTL:   24 * time.Hour,
+		SignupTokenTTL:    10 * time.Minute,
+		OTPHMACKey:        []byte("abcdefabcdefabcdefabcdefabcdefab"),
+		OTPTTL:            10 * time.Minute,
+		OTPResendCooldown: 60 * time.Second,
+		OTPMaxAttempts:    5,
+	}
+
+	t.Run("SoftDeletedUser_BlockedOnVerify_And_RestoredOnRestore", func(t *testing.T) {
+		repo := newFakeAuthRepo()
+		mockMail := mailer.NewMockMailer()
+		indexer := &fakeSearchIndexer{}
+		svc := services.NewAuthService(repo, mockMail, cfg)
+		svc.SetIndexer(indexer)
+
+		email := "softdel@example.com"
+		u, err := repo.CreateUser(ctx, "softdel", email, "Soft Deleted", time.Date(1995, 2, 2, 0, 0, 0, 0, time.UTC), "user")
+		if err != nil {
+			t.Fatalf("CreateUser failed: %v", err)
+		}
+		delTime := time.Now().Add(-2 * time.Hour)
+		u.DeletedAt = &delTime
+
+		// Request OTP and verify via VerifyCode -> ErrAccountDeleted
+		if err := svc.RequestCode(ctx, email); err != nil {
+			t.Fatalf("RequestCode failed: %v", err)
+		}
+		code := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
+		if _, err := svc.VerifyCode(ctx, email, code, "ua"); !errors.Is(err, services.ErrAccountDeleted) {
+			t.Fatalf("expected ErrAccountDeleted on VerifyCode, got %v", err)
+		}
+
+		// Wrong OTP on RestoreAccount -> ErrInvalidCredentials & increments attempts
+		repo.codes = make(map[string]*models.LoginCode)
+		if err := svc.RequestCode(ctx, email); err != nil {
+			t.Fatalf("RequestCode failed: %v", err)
+		}
+		if _, err := svc.RestoreAccount(ctx, email, "000000", "ua"); !errors.Is(err, services.ErrInvalidCredentials) {
+			t.Fatalf("expected ErrInvalidCredentials for wrong code, got %v", err)
+		}
+
+		// Valid OTP on RestoreAccount -> restores account and issues tokens
+		code2 := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
+		res, err := svc.RestoreAccount(ctx, email, code2, "ua")
+		if err != nil {
+			t.Fatalf("RestoreAccount failed: %v", err)
+		}
+		if res.IsNewUser || res.AccessToken == "" || res.RefreshToken == "" || res.User == nil {
+			t.Fatalf("expected valid login tokens on RestoreAccount, got %+v", res)
+		}
+		if u.DeletedAt != nil {
+			t.Fatalf("expected user DeletedAt to be cleared after restore")
+		}
+		if len(indexer.indexedUsers) != 1 || indexer.indexedUsers[0] != u.ID {
+			t.Fatalf("expected restored user to be indexed in ES, got %v", indexer.indexedUsers)
+		}
+	})
+
+	t.Run("RestoreAccount_ActiveUser_NonExistent_And_Lockout", func(t *testing.T) {
+		repo := newFakeAuthRepo()
+		mockMail := mailer.NewMockMailer()
+		svc := services.NewAuthService(repo, mockMail, cfg)
+
+		// Active user continues workflow as login
+		email := "active@example.com"
+		_, _ = repo.CreateUser(ctx, "activeuser", email, "Active", time.Date(1995, 2, 2, 0, 0, 0, 0, time.UTC), "user")
+		_ = svc.RequestCode(ctx, email)
+		code := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
+		res, err := svc.RestoreAccount(ctx, email, code, "ua")
+		if err != nil || res.AccessToken == "" || res.RefreshToken == "" {
+			t.Fatalf("expected active user RestoreAccount to succeed as login, got res=%+v err=%v", res, err)
+		}
+
+		// Non-existent / purged email -> ErrNotFound
+		missingEmail := "missing@example.com"
+		_ = svc.RequestCode(ctx, missingEmail)
+		codeMissing := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
+		if _, err := svc.RestoreAccount(ctx, missingEmail, codeMissing, "ua"); !errors.Is(err, services.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound for missing user on RestoreAccount, got %v", err)
+		}
+
+		// No active code -> ErrInvalidCredentials
+		if _, err := svc.RestoreAccount(ctx, missingEmail, codeMissing, "ua"); !errors.Is(err, services.ErrInvalidCredentials) {
+			t.Fatalf("expected ErrInvalidCredentials for consumed code, got %v", err)
+		}
+
+		// Too many attempts -> ErrTooManyAttempts
+		_ = svc.RequestCode(ctx, email)
+		for _, c := range repo.codes {
+			if c.ConsumedAt == nil {
+				c.Attempts = int16(cfg.OTPMaxAttempts)
+			}
+		}
+		if _, err := svc.RestoreAccount(ctx, email, "123456", "ua"); !errors.Is(err, services.ErrTooManyAttempts) {
+			t.Fatalf("expected ErrTooManyAttempts, got %v", err)
+		}
+	})
+
+	t.Run("RestoreAccount_RepoErrorPropagation", func(t *testing.T) {
+		repo := &errInjectingAuthRepo{FakeAuthRepo: newFakeAuthRepo()}
+		mockMail := mailer.NewMockMailer()
+		svc := services.NewAuthService(repo, mockMail, cfg)
+
+		email := "err_restore@example.com"
+		u, _ := repo.CreateUser(ctx, "errrest", email, "Err Restore", time.Date(1995, 2, 2, 0, 0, 0, 0, time.UTC), "user")
+		delTime := time.Now().Add(-1 * time.Hour)
+		u.DeletedAt = &delTime
+
+		// 1. FindUserByEmail generic DB error
+		_ = svc.RequestCode(ctx, email)
+		code := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
+		repo.findByEmailErr = errors.New("db select error")
+		if _, err := svc.RestoreAccount(ctx, email, code, "ua"); err == nil || !strings.Contains(err.Error(), "db select error") {
+			t.Fatalf("expected db select error, got %v", err)
+		}
+		repo.findByEmailErr = nil
+
+		// 2. RestoreUser returns ErrNotFound
+		repo.codes = make(map[string]*models.LoginCode)
+		_ = svc.RequestCode(ctx, email)
+		code2 := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
+		repo.restoreErr = models.ErrNotFound
+		if _, err := svc.RestoreAccount(ctx, email, code2, "ua"); !errors.Is(err, services.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+
+		// 3. RestoreUser generic DB error
+		repo.codes = make(map[string]*models.LoginCode)
+		_ = svc.RequestCode(ctx, email)
+		code3 := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
+		repo.restoreErr = errors.New("db update error")
+		if _, err := svc.RestoreAccount(ctx, email, code3, "ua"); err == nil || !strings.Contains(err.Error(), "db update error") {
+			t.Fatalf("expected db update error, got %v", err)
+		}
+	})
+}
+
+type errInjectingAuthRepo struct {
+	*FakeAuthRepo
+	findByEmailErr error
+	restoreErr     error
+}
+
+func (e *errInjectingAuthRepo) FindUserByEmail(ctx context.Context, email string) (*models.User, error) {
+	if e.findByEmailErr != nil {
+		return nil, e.findByEmailErr
+	}
+	return e.FakeAuthRepo.FindUserByEmail(ctx, email)
+}
+
+func (e *errInjectingAuthRepo) RestoreUser(ctx context.Context, id string) (*models.User, error) {
+	if e.restoreErr != nil {
+		return nil, e.restoreErr
+	}
+	return e.FakeAuthRepo.RestoreUser(ctx, id)
+}
+
+func TestUserService_DeleteMeAndCleanup_Unit(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("DeleteMe_Success_NotFound_And_Validation", func(t *testing.T) {
+		repo := newFakeUserRepo()
+		indexer := &fakeSearchIndexer{}
+		svc := services.NewUserService(repo, "https://storage.local")
+		svc.SetIndexer(indexer)
+
+		uid := uuid.NewString()
+		repo.users[uid] = &models.UserDetail{ID: uid, Username: "delme", DisplayName: "Delete Me"}
+
+		if err := svc.DeleteMe(ctx, "bad-uuid"); !errors.Is(err, services.ErrValidation) {
+			t.Fatalf("expected ErrValidation, got %v", err)
+		}
+
+		if err := svc.DeleteMe(ctx, uid); err != nil {
+			t.Fatalf("DeleteMe failed: %v", err)
+		}
+		if repo.users[uid].DeletedAt == nil {
+			t.Fatalf("expected DeletedAt to be set on soft delete")
+		}
+		if len(indexer.deletedUsers) != 1 || indexer.deletedUsers[0] != uid {
+			t.Fatalf("expected ES DeleteUser for %s, got %v", uid, indexer.deletedUsers)
+		}
+
+		// Second DeleteMe -> ErrNotFound
+		if err := svc.DeleteMe(ctx, uid); !errors.Is(err, services.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound on second DeleteMe, got %v", err)
+		}
+
+		// Generic repo error propagation
+		repo.softDelErr = errors.New("db failure")
+		if err := svc.DeleteMe(ctx, uid); err == nil || !strings.Contains(err.Error(), "db failure") {
+			t.Fatalf("expected db failure error, got %v", err)
+		}
+	})
+
+	t.Run("CleanupDeletedUsers_MultiBatch_Storage_And_ES", func(t *testing.T) {
+		repo := newFakeUserRepo()
+		storageClient := &fakeStorageClient{}
+		indexer := &fakeSearchIndexer{}
+		svc := services.NewUserService(repo, "https://storage.local")
+		svc.SetStorageClient(storageClient)
+		svc.SetIndexer(indexer)
+
+		repo.purgeQueue = []*models.PurgeUsersResult{
+			{
+				DeletedUserIDs:    []string{"u1", "u2"},
+				DeletedPostIDs:    []string{"p1"},
+				DeletedCommentIDs: []string{"c1"},
+				AssetsToDelete: []models.AssetObjectRef{
+					{Bucket: "media", StorageKey: "u/u1/a1.png"},
+					{Bucket: "media", StorageKey: "u/u2/a2.jpg"},
+				},
+			},
+			{
+				DeletedUserIDs: []string{},
+			},
+		}
+
+		count, err := svc.CleanupDeletedUsers(ctx, 0) // defaults to 24h
+		if err != nil {
+			t.Fatalf("CleanupDeletedUsers failed: %v", err)
+		}
+		if count != 2 {
+			t.Fatalf("expected 2 deleted users, got %d", count)
+		}
+		if len(storageClient.deletedCalls["media"]) != 2 {
+			t.Fatalf("expected 2 storage keys deleted, got %v", storageClient.deletedCalls)
+		}
+		if len(indexer.deletedUsers) != 2 || len(indexer.deletedPosts) != 1 || len(indexer.deletedComments) != 1 {
+			t.Fatalf("expected ES deletes (2 users, 1 post, 1 comment), got users=%v posts=%v comments=%v",
+				indexer.deletedUsers, indexer.deletedPosts, indexer.deletedComments)
+		}
+
+		// Storage error is logged best-effort and does not fail cleanup
+		storageClient.deleteErr = errors.New("storage down")
+		repo.purgeQueue = []*models.PurgeUsersResult{
+			{
+				DeletedUserIDs: []string{"u3"},
+				AssetsToDelete: []models.AssetObjectRef{{Bucket: "media", StorageKey: "u/u3/a3.png"}},
+			},
+			{},
+		}
+		count, err = svc.CleanupDeletedUsers(ctx, 24*time.Hour)
+		if err != nil || count != 1 {
+			t.Fatalf("expected cleanup to succeed despite storage error, got count=%d err=%v", count, err)
+		}
+
+		// Repo error propagation
+		repo.purgeErr = errors.New("purge boom")
+		if _, err := svc.CleanupDeletedUsers(ctx, 24*time.Hour); err == nil || !strings.Contains(err.Error(), "purge boom") {
+			t.Fatalf("expected purge boom error, got %v", err)
+		}
+	})
+
+	t.Run("StartCleanupJob_RunsAndStops", func(t *testing.T) {
+		repo := newFakeUserRepo()
+		uid := uuid.NewString()
+		expired := time.Now().Add(-48 * time.Hour)
+		repo.users[uid] = &models.UserDetail{ID: uid, Username: "expired", DeletedAt: &expired}
+
+		svc := services.NewUserService(repo, "https://storage.local")
+		jobCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		svc.StartCleanupJob(jobCtx, 15*time.Millisecond, 24*time.Hour)
+
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			repo.mu.Lock()
+			_, stillThere := repo.users[uid]
+			calls := repo.purgedCalls
+			repo.mu.Unlock()
+			if !stillThere && calls >= 2 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		repo.mu.Lock()
+		_, stillThere := repo.users[uid]
+		repo.mu.Unlock()
+		if stillThere {
+			t.Fatalf("expected StartCleanupJob to purge expired user")
+		}
+		cancel()
+
+		// Also cover default interval/retention & error branch
+		errRepo := newFakeUserRepo()
+		errRepo.purgeErr = errors.New("scheduled error")
+		errSvc := services.NewUserService(errRepo, "https://storage.local")
+		errCtx, errCancel := context.WithCancel(context.Background())
+		errSvc.StartCleanupJob(errCtx, 0, 0)
+		deadline2 := time.Now().Add(300 * time.Millisecond)
+		for time.Now().Before(deadline2) {
+			errRepo.mu.Lock()
+			calls := errRepo.purgedCalls
+			errRepo.mu.Unlock()
+			if calls >= 1 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		errCancel()
 	})
 }

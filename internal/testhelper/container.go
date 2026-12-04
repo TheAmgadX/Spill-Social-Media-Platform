@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -80,22 +81,23 @@ func SetupTestDB(ctx context.Context) (superConn, appConn, anonConn string, err 
 			return
 		}
 
-		// 2. Find migration file
-		migrationPath := findMigrationFile()
-		if migrationPath == "" {
-			containerErr = fmt.Errorf("could not find 000001_init.up.sql")
+		// 2. Find and apply all up migration files in order
+		migrationPaths := findMigrationFiles()
+		if len(migrationPaths) == 0 {
+			containerErr = fmt.Errorf("could not find migration files (*.up.sql)")
 			return
 		}
 
-		migrationSQL, err := os.ReadFile(migrationPath)
-		if err != nil {
-			containerErr = fmt.Errorf("failed to read migration file: %w", err)
-			return
-		}
-
-		if _, err := pool.Exec(ctxTimeout, string(migrationSQL)); err != nil {
-			containerErr = fmt.Errorf("failed to apply migration: %w", err)
-			return
+		for _, migrationPath := range migrationPaths {
+			migrationSQL, err := os.ReadFile(migrationPath)
+			if err != nil {
+				containerErr = fmt.Errorf("failed to read migration file %s: %w", migrationPath, err)
+				return
+			}
+			if _, err := pool.Exec(ctxTimeout, string(migrationSQL)); err != nil {
+				containerErr = fmt.Errorf("failed to apply migration %s: %w", migrationPath, err)
+				return
+			}
 		}
 
 		// 3. Configure api_app password and anon role for testing
@@ -130,18 +132,30 @@ func SetupTestDB(ctx context.Context) (superConn, appConn, anonConn string, err 
 	return sharedConnStr, sharedAppConnStr, sharedAnonConnStr, nil
 }
 
-func findMigrationFile() string {
+func findMigrationFiles() []string {
 	candidates := []string{
-		"migrations/000001_init.up.sql",
-		"../migrations/000001_init.up.sql",
-		"../../migrations/000001_init.up.sql",
-		"../../../migrations/000001_init.up.sql",
+		"migrations",
+		"../migrations",
+		"../../migrations",
+		"../../../migrations",
 	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			abs, _ := filepath.Abs(c)
-			return abs
+	for _, dir := range candidates {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			continue
 		}
+		matches, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
+		if err != nil || len(matches) == 0 {
+			continue
+		}
+		sort.Strings(matches)
+		absPaths := make([]string, 0, len(matches))
+		for _, m := range matches {
+			if abs, err := filepath.Abs(m); err == nil {
+				absPaths = append(absPaths, abs)
+			}
+		}
+		return absPaths
 	}
-	return ""
+	return nil
 }
