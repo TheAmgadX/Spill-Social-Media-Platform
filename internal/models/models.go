@@ -30,6 +30,7 @@ type User struct {
 	FollowerCount  int
 	FollowingCount int
 	CreatedAt      time.Time
+	DeletedAt      *time.Time
 }
 
 type LoginCode struct {
@@ -143,10 +144,10 @@ func (r *Repository) MarkCodeConsumed(ctx context.Context, id string) error {
 	return nil
 }
 
-// FindUserByEmail looks up an existing user by email.
+// FindUserByEmail looks up an existing user by email (including soft-deleted users).
 func (r *Repository) FindUserByEmail(ctx context.Context, email string) (*User, error) {
 	query := `
-SELECT id, username, email, display_name, birthdate, avatar_asset_id, role, follower_count, following_count, created_at
+SELECT id, username, email, display_name, birthdate, avatar_asset_id, role, follower_count, following_count, created_at, deleted_at
 FROM public.users
 WHERE email = $1;`
 
@@ -162,6 +163,7 @@ WHERE email = $1;`
 		&u.FollowerCount,
 		&u.FollowingCount,
 		&u.CreatedAt,
+		&u.DeletedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -172,12 +174,13 @@ WHERE email = $1;`
 	return &u, nil
 }
 
-// FindUserByID looks up a user by UUID id.
-func (r *Repository) FindUserByID(ctx context.Context, id string) (*User, error) {
+// RestoreUser clears deleted_at for an existing user (idempotent if already active).
+func (r *Repository) RestoreUser(ctx context.Context, id string) (*User, error) {
 	query := `
-SELECT id, username, email, display_name, birthdate, avatar_asset_id, role, follower_count, following_count, created_at
-FROM public.users
-WHERE id = $1;`
+UPDATE public.users
+SET deleted_at = NULL
+WHERE id = $1
+RETURNING id, username, email, display_name, birthdate, avatar_asset_id, role, follower_count, following_count, created_at, deleted_at;`
 
 	var u User
 	err := r.db.QueryRow(ctx, query, id).Scan(
@@ -191,6 +194,37 @@ WHERE id = $1;`
 		&u.FollowerCount,
 		&u.FollowingCount,
 		&u.CreatedAt,
+		&u.DeletedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("failed to restore user: %w", err)
+	}
+	return &u, nil
+}
+
+// FindUserByID looks up an active (non-deleted) user by UUID id.
+func (r *Repository) FindUserByID(ctx context.Context, id string) (*User, error) {
+	query := `
+SELECT id, username, email, display_name, birthdate, avatar_asset_id, role, follower_count, following_count, created_at, deleted_at
+FROM public.users
+WHERE id = $1 AND deleted_at IS NULL;`
+
+	var u User
+	err := r.db.QueryRow(ctx, query, id).Scan(
+		&u.ID,
+		&u.Username,
+		&u.Email,
+		&u.DisplayName,
+		&u.Birthdate,
+		&u.AvatarAssetID,
+		&u.Role,
+		&u.FollowerCount,
+		&u.FollowingCount,
+		&u.CreatedAt,
+		&u.DeletedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

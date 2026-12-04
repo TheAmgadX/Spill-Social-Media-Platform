@@ -43,6 +43,10 @@ type Config struct {
 	ElasticsearchAPIKey         string
 	ElasticsearchIndexPrefix    string
 	ElasticsearchRefreshOnWrite bool
+
+	// Account lifecycle cleanup
+	UserRetentionPeriod time.Duration
+	UserCleanupInterval time.Duration
 }
 
 func Load() (*Config, error) {
@@ -162,6 +166,8 @@ func Load() (*Config, error) {
 		ElasticsearchAPIKey:         os.Getenv("ELASTICSEARCH_API_KEY"),
 		ElasticsearchIndexPrefix:    esIndexPrefix,
 		ElasticsearchRefreshOnWrite: esRefreshOnWrite,
+		UserRetentionPeriod:         parseDurationEnv("USER_RETENTION_PERIOD", 24*time.Hour),
+		UserCleanupInterval:         parseDurationEnv("USER_CLEANUP_INTERVAL", 24*time.Hour),
 	}, nil
 }
 

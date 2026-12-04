@@ -61,6 +61,7 @@ func main() {
 
 	authService := services.NewAuthService(repo, emailMailer, cfg)
 	userService := services.NewUserService(repo, cfg.StoragePublicBaseURL)
+	userService.SetStorageClient(storageClient)
 	postService := services.NewPostService(repo, cfg.StoragePublicBaseURL)
 	commentService := services.NewCommentService(repo, cfg.StoragePublicBaseURL)
 	assetService := services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL)
@@ -82,6 +83,7 @@ func main() {
 	}
 
 	assetService.StartCleanupJob(ctx, 5*time.Minute)
+	userService.StartCleanupJob(ctx, cfg.UserCleanupInterval, cfg.UserRetentionPeriod)
 
 	authController := controllers.NewAuthController(authService, cfg.JWTSecret)
 	userController := controllers.NewUserController(userService)

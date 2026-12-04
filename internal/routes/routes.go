@@ -59,6 +59,7 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 		if cfg.AuthController != nil {
 			r.HandleFunc(prefix+"/auth/request-code", cfg.AuthController.RequestCode).Methods(http.MethodPost)
 			r.HandleFunc(prefix+"/auth/verify", cfg.AuthController.Verify).Methods(http.MethodPost)
+			r.HandleFunc(prefix+"/auth/restore", cfg.AuthController.Restore).Methods(http.MethodPost)
 			r.HandleFunc(prefix+"/auth/signup", cfg.AuthController.Signup).Methods(http.MethodPost)
 			r.HandleFunc(prefix+"/auth/refresh", cfg.AuthController.Refresh).Methods(http.MethodPost)
 			r.HandleFunc(prefix+"/auth/logout", cfg.AuthController.Logout).Methods(http.MethodPost)
@@ -96,6 +97,7 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 		if cfg.UserController != nil {
 			handleProtected("/me", cfg.UserController.GetMe, http.MethodGet)
 			handleProtected("/me", cfg.UserController.UpdateMe, http.MethodPatch)
+			handleProtected("/me", cfg.UserController.DeleteMe, http.MethodDelete)
 			handleProtected("/users/{id}/follow", cfg.UserController.Follow, http.MethodPut)
 			handleProtected("/users/{id}/follow", cfg.UserController.Unfollow, http.MethodDelete)
 		}

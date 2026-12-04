@@ -15,7 +15,8 @@ SELECT u.id, u.username, u.email, u.display_name, u.birthdate, u.avatar_asset_id
        a.storage_key, u.role, u.follower_count, u.following_count, u.created_at
 FROM public.users u
 LEFT JOIN public.assets a ON a.id = u.avatar_asset_id
-WHERE ((u.username::text) LIKE lower($1) || '%'
+WHERE u.deleted_at IS NULL
+  AND ((u.username::text) LIKE lower($1) || '%'
    OR (websearch_to_tsquery('simple', $1) != ''::tsquery AND u.search_vector @@ websearch_to_tsquery('simple', $1)))
 ORDER BY u.created_at DESC
 LIMIT $2 OFFSET $3;`
@@ -63,7 +64,7 @@ FROM public.posts p
 JOIN public.users u ON u.id = p.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
 CROSS JOIN websearch_to_tsquery('english', $1) query
-WHERE p.search_vector @@ query AND p.deleted_at IS NULL
+WHERE p.search_vector @@ query AND p.deleted_at IS NULL AND u.deleted_at IS NULL
 ORDER BY rank DESC, p.created_at DESC
 LIMIT $3 OFFSET $4;`
 
@@ -133,7 +134,7 @@ FROM public.comments c
 JOIN public.users u ON u.id = c.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
 CROSS JOIN websearch_to_tsquery('english', $1) query
-WHERE c.search_vector @@ query AND c.deleted_at IS NULL
+WHERE c.search_vector @@ query AND c.deleted_at IS NULL AND u.deleted_at IS NULL
 ORDER BY rank DESC, c.created_at DESC
 LIMIT $2 OFFSET $3;`
 
@@ -187,7 +188,7 @@ SELECT p.id, p.author_id, p.body, p.like_count, p.comment_count, p.share_count, 
 FROM public.posts p
 JOIN public.users u ON u.id = p.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
-WHERE p.id = ANY($1::uuid[]) AND p.deleted_at IS NULL;`
+WHERE p.id = ANY($1::uuid[]) AND p.deleted_at IS NULL AND u.deleted_at IS NULL;`
 
 	rows, err := r.db.Query(ctx, query, ids, currentUserID)
 	if err != nil {
@@ -260,7 +261,7 @@ SELECT u.id, u.username, u.email, u.display_name, u.birthdate, u.avatar_asset_id
        a.storage_key, u.role, u.follower_count, u.following_count, u.created_at
 FROM public.users u
 LEFT JOIN public.assets a ON a.id = u.avatar_asset_id
-WHERE u.id = ANY($1::uuid[]);`
+WHERE u.id = ANY($1::uuid[]) AND u.deleted_at IS NULL;`
 
 	rows, err := r.db.Query(ctx, query, ids)
 	if err != nil {
@@ -314,7 +315,7 @@ SELECT c.id, c.post_id, c.author_id, c.body, c.created_at, c.edited_at,
 FROM public.comments c
 JOIN public.users u ON u.id = c.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
-WHERE c.id = ANY($1::uuid[]) AND c.deleted_at IS NULL;`
+WHERE c.id = ANY($1::uuid[]) AND c.deleted_at IS NULL AND u.deleted_at IS NULL;`
 
 	rows, err := r.db.Query(ctx, query, ids)
 	if err != nil {
@@ -357,9 +358,13 @@ WHERE c.id = ANY($1::uuid[]) AND c.deleted_at IS NULL;`
 	return ordered, nil
 }
 
-// ListPostsForIndex returns all non-deleted posts for initial Elasticsearch backfill.
+// ListPostsForIndex returns all non-deleted posts by active users for initial Elasticsearch backfill.
 func (r *Repository) ListPostsForIndex(ctx context.Context) ([]elasticsearch.PostDoc, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, body FROM public.posts WHERE deleted_at IS NULL;`)
+	rows, err := r.db.Query(ctx, `
+SELECT p.id, p.body
+FROM public.posts p
+JOIN public.users u ON u.id = p.author_id
+WHERE p.deleted_at IS NULL AND u.deleted_at IS NULL;`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list posts for index: %w", err)
 	}
@@ -376,9 +381,9 @@ func (r *Repository) ListPostsForIndex(ctx context.Context) ([]elasticsearch.Pos
 	return docs, rows.Err()
 }
 
-// ListUsersForIndex returns all users for initial Elasticsearch backfill.
+// ListUsersForIndex returns all active users for initial Elasticsearch backfill.
 func (r *Repository) ListUsersForIndex(ctx context.Context) ([]elasticsearch.UserDoc, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, username, display_name FROM public.users;`)
+	rows, err := r.db.Query(ctx, `SELECT id, username, display_name FROM public.users WHERE deleted_at IS NULL;`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list users for index: %w", err)
 	}
@@ -395,9 +400,13 @@ func (r *Repository) ListUsersForIndex(ctx context.Context) ([]elasticsearch.Use
 	return docs, rows.Err()
 }
 
-// ListCommentsForIndex returns all non-deleted comments for initial Elasticsearch backfill.
+// ListCommentsForIndex returns all non-deleted comments by active users for initial Elasticsearch backfill.
 func (r *Repository) ListCommentsForIndex(ctx context.Context) ([]elasticsearch.CommentDoc, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, post_id, body FROM public.comments WHERE deleted_at IS NULL;`)
+	rows, err := r.db.Query(ctx, `
+SELECT c.id, c.post_id, c.body
+FROM public.comments c
+JOIN public.users u ON u.id = c.author_id
+WHERE c.deleted_at IS NULL AND u.deleted_at IS NULL;`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list comments for index: %w", err)
 	}

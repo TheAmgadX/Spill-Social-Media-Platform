@@ -20,6 +20,7 @@ type callCountingAuthRepo struct {
 	getActiveCodeCalls int
 	incrementCalls     int
 	createUserCalls    int
+	restoreUserCalls   int
 	findTokenCalls     int
 	revokeTokenCalls   int
 }
@@ -53,6 +54,11 @@ func (c *callCountingAuthRepo) IncrementAttempts(ctx context.Context, id string)
 func (c *callCountingAuthRepo) CreateUser(ctx context.Context, username, email, displayName string, birthdate time.Time, role string) (*models.User, error) {
 	c.createUserCalls++
 	return c.FakeAuthRepo.CreateUser(ctx, username, email, displayName, birthdate, role)
+}
+
+func (c *callCountingAuthRepo) RestoreUser(ctx context.Context, id string) (*models.User, error) {
+	c.restoreUserCalls++
+	return c.FakeAuthRepo.RestoreUser(ctx, id)
 }
 
 func (c *callCountingAuthRepo) FindRefreshTokenByHash(ctx context.Context, tokenHash string) (*models.RefreshToken, error) {
@@ -303,5 +309,14 @@ func TestAuthService_FailFastZeroRepoCalls(t *testing.T) {
 	}
 	if repo.revokeTokenCalls != 0 {
 		t.Errorf("expected 0 repo calls on invalid logout token, got %d", repo.revokeTokenCalls)
+	}
+
+	// 6. RestoreAccount with invalid code format -> 0 repo calls
+	_, err = svc.RestoreAccount(ctx, "user@example.com", "notnum", "ua")
+	if !errors.Is(err, services.ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials, got %v", err)
+	}
+	if repo.getActiveCodeCalls != 0 || repo.restoreUserCalls != 0 {
+		t.Errorf("expected 0 repo calls on invalid restore code, got active=%d restore=%d", repo.getActiveCodeCalls, repo.restoreUserCalls)
 	}
 }

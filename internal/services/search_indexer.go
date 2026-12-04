@@ -11,6 +11,7 @@ type SearchIndexer interface {
 	IndexPost(ctx context.Context, id, body string) error
 	DeletePost(ctx context.Context, id string) error
 	IndexUser(ctx context.Context, id, username, displayName string) error
+	DeleteUser(ctx context.Context, id string) error
 	IndexComment(ctx context.Context, id, postID, body string) error
 	DeleteComment(ctx context.Context, id string) error
 }

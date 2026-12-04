@@ -30,11 +30,14 @@ func TestSetupRouter_MethodNotAllowedAndAllowHeader(t *testing.T) {
 	}{
 		{"/auth/request-code", "POST"},
 		{"/auth/verify", "POST"},
+		{"/auth/restore", "POST"},
 		{"/auth/signup", "POST"},
 		{"/auth/refresh", "POST"},
 		{"/auth/logout", "POST"},
 		{"/api/v1/auth/request-code", "POST"},
-		{"/me", "GET, PATCH"},
+		{"/api/v1/auth/restore", "POST"},
+		{"/me", "GET, PATCH, DELETE"},
+		{"/api/v1/me", "GET, PATCH, DELETE"},
 		{"/api/v1/posts/550e8400-e29b-41d4-a716-446655440010", "GET, PATCH, DELETE"},
 	}
 
@@ -94,6 +97,40 @@ func TestSignup_RejectsNullOrEmptyUsernameWith422(t *testing.T) {
 
 		if rr.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("payload %s: expected 422, got %d: %s", payload, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+func TestAccountLifecycleRoutes_AuthAndValidation(t *testing.T) {
+	cfg := &config.Config{
+		JWTSecret: []byte("01234567890123456789012345678901"),
+	}
+	authSvc := services.NewAuthService(nil, nil, cfg)
+	userSvc := services.NewUserService(nil, "https://storage.local")
+	r := SetupRouter(RouterConfig{
+		AuthController: controllers.NewAuthController(authSvc, cfg.JWTSecret),
+		UserController: controllers.NewUserController(userSvc),
+		JWTSecret:      cfg.JWTSecret,
+	})
+
+	// DELETE /me without auth -> 401
+	for _, path := range []string{"/me", "/api/v1/me"} {
+		req := httptest.NewRequest(http.MethodDelete, path, nil)
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("DELETE %s without auth: expected 401, got %d", path, rr.Code)
+		}
+	}
+
+	// POST /auth/restore with invalid payload -> 422
+	for _, path := range []string{"/auth/restore", "/api/v1/auth/restore"} {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"email":"a@b.com","code":"12"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("POST %s invalid code: expected 422, got %d", path, rr.Code)
 		}
 	}
 }
