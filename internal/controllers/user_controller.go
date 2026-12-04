@@ -117,6 +117,30 @@ func (c *UserController) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// DeleteMe handles DELETE /me
+func (c *UserController) DeleteMe(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r.Context())
+	if userID == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+
+	if err := c.userService.DeleteMe(r.Context(), userID); err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     "refresh_token",
+		Value:    "",
+		Path:     "/auth",
+		MaxAge:   -1,
+		HttpOnly: true,
+	})
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // Follow handles PUT /users/{id}/follow
 func (c *UserController) Follow(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserID(r.Context())

@@ -24,6 +24,14 @@ func ValidateGetMe(userID string) (string, error) {
 	return userID, nil
 }
 
+// ValidateDeleteMe validates the current user ID for account soft deletion.
+func ValidateDeleteMe(userID string) (string, error) {
+	if err := ValidateUUID(userID, "userID"); err != nil {
+		return "", err
+	}
+	return userID, nil
+}
+
 // ValidateUpdateMe validates user profile updates ensuring optional fields are properly bounded
 // and at least one mutable field is supplied.
 func ValidateUpdateMe(userID string, displayName *string, avatarAssetID *string, clearAvatar bool) (string, *string, *string, bool, error) {

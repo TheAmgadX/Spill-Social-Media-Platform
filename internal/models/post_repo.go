@@ -60,6 +60,14 @@ func (r *Repository) CreatePost(ctx context.Context, authorID, body string, asse
 	}
 	defer tx.Rollback(ctx)
 
+	var authorActive bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.users WHERE id = $1 AND deleted_at IS NULL);`, authorID).Scan(&authorActive); err != nil {
+		return nil, fmt.Errorf("failed to verify active author: %w", err)
+	}
+	if !authorActive {
+		return nil, &TriggerError{Message: "author does not exist"}
+	}
+
 	var p Post
 	insertPostQuery := `
 INSERT INTO public.posts (id, author_id, body, created_at)
@@ -131,7 +139,7 @@ SELECT p.id, p.author_id, p.body, p.like_count, p.comment_count, p.share_count, 
 FROM public.posts p
 JOIN public.users u ON u.id = p.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
-WHERE p.id = $1 AND p.deleted_at IS NULL;`
+WHERE p.id = $1 AND p.deleted_at IS NULL AND u.deleted_at IS NULL;`
 
 	var p PostDetail
 	err := r.db.QueryRow(ctx, query, id, currentUserID).Scan(
@@ -229,6 +237,7 @@ JOIN public.users u ON u.id = p.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
 WHERE f.follower_id = $1::uuid
   AND p.deleted_at IS NULL
+  AND u.deleted_at IS NULL
   AND (p.created_at, p.id) < ($2, $3::uuid)
 ORDER BY p.created_at DESC, p.id DESC
 LIMIT $4;`
@@ -244,6 +253,7 @@ JOIN public.users u ON u.id = p.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
 WHERE f.follower_id = $1::uuid
   AND p.deleted_at IS NULL
+  AND u.deleted_at IS NULL
 ORDER BY p.created_at DESC, p.id DESC
 LIMIT $2;`
 		rows, err = r.db.Query(ctx, query, userID, limit)
@@ -275,6 +285,7 @@ JOIN public.users u ON u.id = p.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
 WHERE p.author_id = $1::uuid
   AND p.deleted_at IS NULL
+  AND u.deleted_at IS NULL
   AND (p.created_at, p.id) < ($3, $4::uuid)
 ORDER BY p.created_at DESC, p.id DESC
 LIMIT $5;`
@@ -291,6 +302,7 @@ JOIN public.users u ON u.id = p.author_id
 LEFT JOIN public.assets a_u ON a_u.id = u.avatar_asset_id
 WHERE p.author_id = $1::uuid
   AND p.deleted_at IS NULL
+  AND u.deleted_at IS NULL
 ORDER BY p.created_at DESC, p.id DESC
 LIMIT $3;`
 		rows, err = r.db.Query(ctx, query, targetUserID, currentUserID, limit)

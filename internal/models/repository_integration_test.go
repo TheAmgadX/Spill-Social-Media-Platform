@@ -705,3 +705,301 @@ func TestRepository_AuthLifecycle(t *testing.T) {
 		t.Fatal("expected RevokedAt to be set after RevokeRefreshTokenByHash, got nil")
 	}
 }
+
+func TestRepository_UserSoftDeleteRestoreAndPermanentPurge(t *testing.T) {
+	f := setupDB(t)
+
+	userA := makeTestUser(t, f, "purge_a")
+	userB := makeTestUser(t, f, "purge_b")
+	userC := makeTestUser(t, f, "purge_c")
+
+	// Setup login code & refresh token for userA
+	codeHash := fmt.Sprintf("%x", sha256.Sum256([]byte("purge_otp")))
+	if err := f.repo.CreateLoginCode(f.ctx, userA.Email, codeHash, time.Now().Add(10*time.Minute)); err != nil {
+		t.Fatalf("CreateLoginCode failed: %v", err)
+	}
+	rtHash := fmt.Sprintf("%x", sha256.Sum256([]byte("purge_rt")))
+	if err := f.repo.CreateRefreshToken(f.ctx, userA.ID, rtHash, nil, time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("CreateRefreshToken failed: %v", err)
+	}
+
+	// Setup avatar + post image asset + post by userA
+	avatarKey := fmt.Sprintf("u/%s/avatar.png", userA.ID)
+	avatarAsset, err := f.repo.CreateAsset(f.ctx, uuid.NewString(), userA.ID, "avatar", "media", avatarKey, "image/png", 1024)
+	if err != nil {
+		t.Fatalf("CreateAsset avatar failed: %v", err)
+	}
+	_, _ = f.repo.CompleteAsset(f.ctx, avatarAsset.ID)
+	if _, err := f.repo.UpdateUserProfile(f.ctx, userA.ID, nil, &avatarAsset.ID, false); err != nil {
+		t.Fatalf("UpdateUserProfile avatar failed: %v", err)
+	}
+
+	imgKey := fmt.Sprintf("u/%s/post_img.jpg", userA.ID)
+	imgAsset, err := f.repo.CreateAsset(f.ctx, uuid.NewString(), userA.ID, "post_image", "media", imgKey, "image/jpeg", 2048)
+	if err != nil {
+		t.Fatalf("CreateAsset post_image failed: %v", err)
+	}
+	_, _ = f.repo.CompleteAsset(f.ctx, imgAsset.ID)
+
+	postA, err := f.repo.CreatePost(f.ctx, userA.ID, "UserA post with image", []string{imgAsset.ID})
+	if err != nil {
+		t.Fatalf("CreatePost userA failed: %v", err)
+	}
+
+	// userB creates a post; userA likes, comments on, and shares userB's post
+	postB, err := f.repo.CreatePost(f.ctx, userB.ID, "UserB surviving post", nil)
+	if err != nil {
+		t.Fatalf("CreatePost userB failed: %v", err)
+	}
+	if _, err := f.repo.LikePost(f.ctx, userA.ID, postB.ID); err != nil {
+		t.Fatalf("LikePost failed: %v", err)
+	}
+	commentAB, err := f.repo.CreateComment(f.ctx, postB.ID, userA.ID, "UserA comment on postB")
+	if err != nil {
+		t.Fatalf("CreateComment userA on postB failed: %v", err)
+	}
+	if _, err := f.repo.CreateShare(f.ctx, userA.ID, postB.ID, nil); err != nil {
+		t.Fatalf("CreateShare userA on postB failed: %v", err)
+	}
+
+	// userB also comments and likes userA's post
+	commentBA, err := f.repo.CreateComment(f.ctx, postA.ID, userB.ID, "UserB comment on postA")
+	if err != nil {
+		t.Fatalf("CreateComment userB on postA failed: %v", err)
+	}
+	if _, err := f.repo.LikePost(f.ctx, userB.ID, postA.ID); err != nil {
+		t.Fatalf("LikePost userB on postA failed: %v", err)
+	}
+
+	// Follows: userA -> userB, userC -> userA
+	_, _ = f.repo.Follow(f.ctx, userA.ID, userB.ID)
+	_, _ = f.repo.Follow(f.ctx, userC.ID, userA.ID)
+
+	// 1. Soft delete userA
+	if err := f.repo.SoftDeleteUser(f.ctx, userA.ID); err != nil {
+		t.Fatalf("SoftDeleteUser failed: %v", err)
+	}
+	if err := f.repo.SoftDeleteUser(f.ctx, userA.ID); err != models.ErrNotFound {
+		t.Fatalf("expected ErrNotFound on second SoftDeleteUser, got %v", err)
+	}
+
+	// Verify refresh token revoked
+	rtAfterDel, _ := f.repo.FindRefreshTokenByHash(f.ctx, rtHash)
+	if rtAfterDel.RevokedAt == nil {
+		t.Fatalf("expected refresh token to be revoked on soft delete")
+	}
+
+	// Verify userA is hidden from active lookups & content queries, but reserved by email/username
+	if _, err := f.repo.FindUserByID(f.ctx, userA.ID); err != models.ErrNotFound {
+		t.Errorf("expected FindUserByID to return ErrNotFound for soft-deleted user, got %v", err)
+	}
+	if _, err := f.repo.GetUserByID(f.ctx, userA.ID); err != models.ErrNotFound {
+		t.Errorf("expected GetUserByID to return ErrNotFound for soft-deleted user, got %v", err)
+	}
+	if _, err := f.repo.GetUserByUsername(f.ctx, userA.Username); err != models.ErrNotFound {
+		t.Errorf("expected GetUserByUsername to return ErrNotFound for soft-deleted user, got %v", err)
+	}
+	if _, err := f.repo.GetPostByID(f.ctx, postA.ID, nil); err != models.ErrNotFound {
+		t.Errorf("expected soft-deleted user's post to be hidden, got %v", err)
+	}
+	if _, err := f.repo.CreatePost(f.ctx, userA.ID, "Should fail while soft-deleted", nil); err == nil {
+		t.Errorf("expected CreatePost by soft-deleted user to fail")
+	}
+	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, 10, nil, ""); err != nil || len(followersB) != 0 {
+		t.Errorf("expected GetFollowers to exclude soft-deleted userA, got %d (err=%v)", len(followersB), err)
+	}
+	if followingC, err := f.repo.GetFollowing(f.ctx, userC.ID, 10, nil, ""); err != nil || len(followingC) != 0 {
+		t.Errorf("expected GetFollowing to exclude soft-deleted userA, got %d (err=%v)", len(followingC), err)
+	}
+	if feedC, err := f.repo.GetFeed(f.ctx, userC.ID, 10, nil, ""); err != nil || len(feedC) != 0 {
+		t.Errorf("expected GetFeed to exclude soft-deleted userA's posts, got %d (err=%v)", len(feedC), err)
+	}
+	if postsA, err := f.repo.GetUserPosts(f.ctx, userA.ID, nil, 10, nil, ""); err != nil || len(postsA) != 0 {
+		t.Errorf("expected GetUserPosts to exclude soft-deleted userA's posts, got %d (err=%v)", len(postsA), err)
+	}
+	if usersSearch, err := f.repo.SearchUsers(f.ctx, userA.Username, 10, 0); err != nil || len(usersSearch) != 0 {
+		t.Errorf("expected SearchUsers to exclude soft-deleted userA, got %d (err=%v)", len(usersSearch), err)
+	}
+	if postsSearch, err := f.repo.SearchPosts(f.ctx, "UserA", nil, 10, 0); err != nil {
+		t.Errorf("SearchPosts failed: %v", err)
+	} else {
+		for _, ps := range postsSearch {
+			if ps.ID == postA.ID {
+				t.Errorf("SearchPosts should exclude soft-deleted userA's post")
+			}
+		}
+	}
+	if commentsSearch, err := f.repo.SearchComments(f.ctx, "UserA", 10, 0); err != nil {
+		t.Errorf("SearchComments failed: %v", err)
+	} else {
+		for _, cs := range commentsSearch {
+			if cs.ID == commentAB.ID {
+				t.Errorf("SearchComments should exclude soft-deleted userA's comment")
+			}
+		}
+	}
+	if usersByID, err := f.repo.GetUsersByIDs(f.ctx, []string{userA.ID, userB.ID}); err != nil || len(usersByID) != 1 || usersByID[0].ID != userB.ID {
+		t.Errorf("expected GetUsersByIDs to return only active userB, got %+v (err=%v)", usersByID, err)
+	}
+	if postsByID, err := f.repo.GetPostsByIDs(f.ctx, []string{postA.ID, postB.ID}, nil); err != nil || len(postsByID) != 1 || postsByID[0].ID != postB.ID {
+		t.Errorf("expected GetPostsByIDs to return only active postB, got %+v (err=%v)", postsByID, err)
+	}
+	if commentsByID, err := f.repo.GetCommentsByIDs(f.ctx, []string{commentAB.ID, commentBA.ID}); err != nil || len(commentsByID) != 1 || commentsByID[0].ID != commentBA.ID {
+		t.Errorf("expected GetCommentsByIDs to return only active userB's comment, got %+v (err=%v)", commentsByID, err)
+	}
+	if indexedUsers, err := f.repo.ListUsersForIndex(f.ctx); err != nil {
+		t.Errorf("ListUsersForIndex failed: %v", err)
+	} else {
+		for _, iu := range indexedUsers {
+			if iu.ID == userA.ID {
+				t.Errorf("ListUsersForIndex should not include soft-deleted userA")
+			}
+		}
+	}
+	if indexedPosts, err := f.repo.ListPostsForIndex(f.ctx); err != nil {
+		t.Errorf("ListPostsForIndex failed: %v", err)
+	} else {
+		for _, ip := range indexedPosts {
+			if ip.ID == postA.ID {
+				t.Errorf("ListPostsForIndex should not include soft-deleted userA's post")
+			}
+		}
+	}
+	if indexedComments, err := f.repo.ListCommentsForIndex(f.ctx); err != nil {
+		t.Errorf("ListCommentsForIndex failed: %v", err)
+	} else {
+		for _, ic := range indexedComments {
+			if ic.ID == commentAB.ID {
+				t.Errorf("ListCommentsForIndex should not include soft-deleted userA's comment")
+			}
+		}
+	}
+	commentsOnB, err := f.repo.GetCommentsByPostID(f.ctx, postB.ID, 10, nil, "")
+	if err != nil || len(commentsOnB) != 0 {
+		t.Errorf("expected soft-deleted user's comment on postB to be hidden, got %d (err=%v)", len(commentsOnB), err)
+	}
+	taken, _ := f.repo.IsUsernameTaken(f.ctx, userA.Username)
+	if !taken {
+		t.Errorf("expected username to remain reserved during soft-delete grace period")
+	}
+	foundByEmail, err := f.repo.FindUserByEmail(f.ctx, userA.Email)
+	if err != nil || foundByEmail.DeletedAt == nil {
+		t.Fatalf("expected FindUserByEmail to return soft-deleted user with DeletedAt set, got %+v err=%v", foundByEmail, err)
+	}
+
+	// 2. Restore userA
+	restored, err := f.repo.RestoreUser(f.ctx, userA.ID)
+	if err != nil || restored.DeletedAt != nil {
+		t.Fatalf("RestoreUser failed: %+v, err=%v", restored, err)
+	}
+	if _, err := f.repo.GetPostByID(f.ctx, postA.ID, nil); err != nil {
+		t.Errorf("expected userA's post to be visible again after restore: %v", err)
+	}
+	if usersByID, err := f.repo.GetUsersByIDs(f.ctx, []string{userA.ID}); err != nil || len(usersByID) != 1 {
+		t.Errorf("expected GetUsersByIDs to return restored userA, got %+v (err=%v)", usersByID, err)
+	}
+	if postsByID, err := f.repo.GetPostsByIDs(f.ctx, []string{postA.ID}, nil); err != nil || len(postsByID) != 1 {
+		t.Errorf("expected GetPostsByIDs to return restored postA, got %+v (err=%v)", postsByID, err)
+	}
+	if commentsByID, err := f.repo.GetCommentsByIDs(f.ctx, []string{commentAB.ID}); err != nil || len(commentsByID) != 1 {
+		t.Errorf("expected GetCommentsByIDs to return restored commentAB, got %+v (err=%v)", commentsByID, err)
+	}
+	if usersSearch, err := f.repo.SearchUsers(f.ctx, userA.Username, 10, 0); err != nil || len(usersSearch) != 1 {
+		t.Errorf("expected SearchUsers to return restored userA, got %+v (err=%v)", usersSearch, err)
+	}
+	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, 10, nil, ""); err != nil || len(followersB) != 1 {
+		t.Errorf("expected GetFollowers to include restored userA, got %d (err=%v)", len(followersB), err)
+	}
+	commentsOnB, err = f.repo.GetCommentsByPostID(f.ctx, postB.ID, 10, nil, "")
+	if err != nil || len(commentsOnB) != 1 || commentsOnB[0].ID != commentAB.ID {
+		t.Errorf("expected userA's comment on postB to be visible again after restore, got %+v err=%v", commentsOnB, err)
+	}
+
+	// 3. Soft delete again and verify PurgeDeletedUsers respects 24h cutoff
+	if err := f.repo.SoftDeleteUser(f.ctx, userA.ID); err != nil {
+		t.Fatalf("second SoftDeleteUser failed: %v", err)
+	}
+	resTooEarly, err := f.repo.PurgeDeletedUsers(f.ctx, time.Now().Add(-24*time.Hour), 100)
+	if err != nil || len(resTooEarly.DeletedUserIDs) != 0 {
+		t.Fatalf("expected 0 users purged before 24h elapsed, got %+v err=%v", resTooEarly, err)
+	}
+
+	// Move userA's deleted_at back 25 hours to simulate 1 day elapsed
+	if _, err := f.superPool.Exec(f.ctx, `UPDATE public.users SET deleted_at = now() - interval '25 hours' WHERE id = $1`, userA.ID); err != nil {
+		t.Fatalf("failed updating deleted_at: %v", err)
+	}
+
+	purgeRes, err := f.repo.PurgeDeletedUsers(f.ctx, time.Now().Add(-24*time.Hour), 100)
+	if err != nil {
+		t.Fatalf("PurgeDeletedUsers failed: %v", err)
+	}
+	if len(purgeRes.DeletedUserIDs) != 1 || purgeRes.DeletedUserIDs[0] != userA.ID {
+		t.Fatalf("expected DeletedUserIDs=[%s], got %v", userA.ID, purgeRes.DeletedUserIDs)
+	}
+	if len(purgeRes.DeletedPostIDs) != 1 || purgeRes.DeletedPostIDs[0] != postA.ID {
+		t.Errorf("expected DeletedPostIDs=[%s], got %v", postA.ID, purgeRes.DeletedPostIDs)
+	}
+	if len(purgeRes.DeletedCommentIDs) != 2 {
+		t.Errorf("expected 2 DeletedCommentIDs (including %s and %s), got %v", commentAB.ID, commentBA.ID, purgeRes.DeletedCommentIDs)
+	}
+	if len(purgeRes.AssetsToDelete) != 2 {
+		t.Errorf("expected 2 AssetsToDelete, got %v", purgeRes.AssetsToDelete)
+	}
+
+	// Verify userA and all owned records are permanently deleted
+	var count int
+	_ = f.appPool.QueryRow(f.ctx, `SELECT count(*) FROM public.users WHERE id = $1`, userA.ID).Scan(&count)
+	if count != 0 {
+		t.Errorf("expected userA row deleted, got %d", count)
+	}
+	_ = f.appPool.QueryRow(f.ctx, `SELECT count(*) FROM public.posts WHERE author_id = $1`, userA.ID).Scan(&count)
+	if count != 0 {
+		t.Errorf("expected userA posts deleted, got %d", count)
+	}
+	_ = f.appPool.QueryRow(f.ctx, `SELECT count(*) FROM public.comments WHERE author_id = $1`, userA.ID).Scan(&count)
+	if count != 0 {
+		t.Errorf("expected userA comments deleted, got %d", count)
+	}
+	_ = f.appPool.QueryRow(f.ctx, `SELECT count(*) FROM public.shares WHERE user_id = $1`, userA.ID).Scan(&count)
+	if count != 0 {
+		t.Errorf("expected userA shares deleted, got %d", count)
+	}
+	_ = f.appPool.QueryRow(f.ctx, `SELECT count(*) FROM public.follows WHERE follower_id = $1 OR followee_id = $1`, userA.ID).Scan(&count)
+	if count != 0 {
+		t.Errorf("expected userA follows deleted, got %d", count)
+	}
+	_ = f.appPool.QueryRow(f.ctx, `SELECT count(*) FROM public.assets WHERE owner_id = $1`, userA.ID).Scan(&count)
+	if count != 0 {
+		t.Errorf("expected userA assets deleted, got %d", count)
+	}
+	_ = f.appPool.QueryRow(f.ctx, `SELECT count(*) FROM public.login_codes WHERE email = $1`, userA.Email).Scan(&count)
+	if count != 0 {
+		t.Errorf("expected userA login_codes deleted, got %d", count)
+	}
+
+	// CRITICAL REQUIREMENT CHECK:
+	// Likes FROM userA on other posts MUST be preserved, AND postB.like_count MUST remain 1,
+	// while postB.comment_count and postB.share_count decremented to 0.
+	var likesFromAOnB int
+	_ = f.appPool.QueryRow(f.ctx, `SELECT count(*) FROM public.likes WHERE user_id = $1 AND post_id = $2`, userA.ID, postB.ID).Scan(&likesFromAOnB)
+	if likesFromAOnB != 1 {
+		t.Fatalf("expected userA's like on postB to be PRESERVED, got count=%d", likesFromAOnB)
+	}
+
+	var likeCountB, commentCountB, shareCountB int
+	err = f.appPool.QueryRow(f.ctx, `SELECT like_count, comment_count, share_count FROM public.posts WHERE id = $1`, postB.ID).Scan(&likeCountB, &commentCountB, &shareCountB)
+	if err != nil {
+		t.Fatalf("failed querying postB counters: %v", err)
+	}
+	if likeCountB != 1 || commentCountB != 0 || shareCountB != 0 {
+		t.Fatalf("unexpected postB counters after purge: like=%d (want 1), comment=%d (want 0), share=%d (want 0)", likeCountB, commentCountB, shareCountB)
+	}
+
+	// Follow counters on userB and userC must be decremented back to 0
+	var bFollowers, cFollowing int
+	_ = f.appPool.QueryRow(f.ctx, `SELECT follower_count FROM public.users WHERE id = $1`, userB.ID).Scan(&bFollowers)
+	_ = f.appPool.QueryRow(f.ctx, `SELECT following_count FROM public.users WHERE id = $1`, userC.ID).Scan(&cFollowing)
+	if bFollowers != 0 || cFollowing != 0 {
+		t.Errorf("expected userB follower_count=0 and userC following_count=0, got %d and %d", bFollowers, cFollowing)
+	}
+}

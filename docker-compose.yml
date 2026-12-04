@@ -11,6 +11,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./scripts/docker-init-role.sql:/docker-entrypoint-initdb.d/00_init_role.sql:ro
       - ./migrations/000001_init.up.sql:/docker-entrypoint-initdb.d/01_init.up.sql:ro
+      - ./migrations/000002_user_soft_delete.up.sql:/docker-entrypoint-initdb.d/02_user_soft_delete.up.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d spill"]
       interval: 5s

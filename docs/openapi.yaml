@@ -1382,6 +1382,15 @@ paths:
                     status: 401
                     detail: "maximum verification attempts exceeded"
                     requestId: "req_1a2b3c4d5e6f7a8b9c0d1e2f"
+        "403":
+          description: Account is soft-deleted and scheduled for permanent deletion; use `POST /auth/restore`.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
         "422":
           description: Malformed JSON, empty email, or `code` length != 6 after trimming.
           headers:
@@ -1419,6 +1428,58 @@ paths:
           - "Precondition: Active unconsumed row in `public.login_codes` created via `/auth/request-code` within `OTP_TTL` (default 10m)."
           - "Test brute-force limit: 5 wrong codes -> 6th attempt with the *correct* code must still return `401` (`maximum verification attempts exceeded`)."
           - "Test concurrency: two parallel `POST /auth/verify` calls with the same valid code; only one must succeed (`200`), the other must fail (`401`)."
+
+  /auth/restore:
+    post:
+      operationId: restoreAccount
+      summary: Restore a soft-deleted account and log in
+      description: |
+        Continues the passwordless OTP login workflow (`POST /auth/request-code` -> `POST /auth/restore`).
+        Verifies the 6-digit OTP code, looks up the user by email (including soft-deleted users),
+        clears `deleted_at` if soft-deleted, re-indexes the user in search, and issues an Access JWT + Refresh Token.
+      tags: [Auth]
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/UserAgentHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyCodeRequest"
+      responses:
+        "200":
+          description: Account restored (if soft-deleted) and session tokens issued.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+            Set-Cookie:
+              $ref: "#/components/headers/SetRefreshCookieHeader"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyCodeResponse"
+        "401":
+          description: Invalid/expired/consumed OTP or >= 5 failed attempts.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: Account not found or already permanently deleted.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "422":
+          description: Malformed JSON, empty email, or code length != 6.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /auth/signup:
     post:
@@ -2082,6 +2143,32 @@ paths:
         qa:
           - "Precondition for avatar test: asset must be `status='ready'`, `kind='avatar'`, and `owner_id=caller`."
           - "Test `avatarAssetId` with `00000000-0000-0000-0000-000000000000` (nil UUID) -> rejected `422` by service `ValidateUUID`."
+
+    delete:
+      operationId: deleteMe
+      summary: Soft-delete the authenticated user's account
+      description: |
+        Marks the authenticated user's account as soft-deleted (`deleted_at = now()`), revokes all active
+        refresh tokens, clears the `refresh_token` cookie, and removes the user from search.
+        A daily cleanup job permanently deletes accounts that remain soft-deleted for 24 hours,
+        removing all user data, posts, and comments while preserving likes on other users' posts.
+      tags: [Users]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+      responses:
+        "204":
+          description: Account soft-deleted.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /users/{id}/follow:
     put:

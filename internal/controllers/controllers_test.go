@@ -106,6 +106,7 @@ func setupFullTestApp(t *testing.T) *testFixture {
 	// Auth
 	r.HandleFunc("/auth/request-code", authCtrl.RequestCode).Methods(http.MethodPost)
 	r.HandleFunc("/auth/verify", authCtrl.Verify).Methods(http.MethodPost)
+	r.HandleFunc("/auth/restore", authCtrl.Restore).Methods(http.MethodPost)
 	r.HandleFunc("/auth/signup", authCtrl.Signup).Methods(http.MethodPost)
 	r.HandleFunc("/auth/refresh", authCtrl.Refresh).Methods(http.MethodPost)
 	r.HandleFunc("/auth/logout", authCtrl.Logout).Methods(http.MethodPost)
@@ -114,6 +115,7 @@ func setupFullTestApp(t *testing.T) *testFixture {
 	r.HandleFunc("/users/{username}", userCtrl.GetProfile).Methods(http.MethodGet)
 	r.HandleFunc("/me", userCtrl.GetMe).Methods(http.MethodGet)
 	r.HandleFunc("/me", userCtrl.UpdateMe).Methods(http.MethodPatch)
+	r.HandleFunc("/me", userCtrl.DeleteMe).Methods(http.MethodDelete)
 	r.HandleFunc("/users/{id}/follow", userCtrl.Follow).Methods(http.MethodPut)
 	r.HandleFunc("/users/{id}/follow", userCtrl.Unfollow).Methods(http.MethodDelete)
 	r.HandleFunc("/users/{id}/followers", userCtrl.GetFollowers).Methods(http.MethodGet)
@@ -729,4 +731,172 @@ func TestAssetController_AllEndpoints(t *testing.T) {
 			t.Errorf("expected 409 for already completed asset, got %d", rr.Code)
 		}
 	})
+}
+
+func TestUserAndAuthController_DeleteAndRestore(t *testing.T) {
+	f := setupFullTestApp(t)
+
+	// Sign up a user via OTP flow
+	email := fmt.Sprintf("del_restore_%d@example.com", time.Now().UnixNano())
+	username := fmt.Sprintf("dr_%d", time.Now().UnixNano()%10000000)
+
+	rr := executeRequest(f.router, "POST", "/auth/request-code", map[string]string{"email": email}, "", "")
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 on request-code, got %d", rr.Code)
+	}
+	extractLastOTP := func() string {
+		lastMsg := f.mockMailer.SentMessages[len(f.mockMailer.SentMessages)-1]
+		for _, w := range strings.Fields(lastMsg.Body) {
+			if len(w) == 6 && w[0] >= '0' && w[0] <= '9' {
+				return w
+			}
+		}
+		t.Fatalf("no OTP found in %q", lastMsg.Body)
+		return ""
+	}
+
+	rr = executeRequest(f.router, "POST", "/auth/verify", map[string]string{"email": email, "code": extractLastOTP()}, "", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on verify, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var verifyRes struct {
+		SignupToken string `json:"signupToken"`
+	}
+	_ = json.NewDecoder(rr.Body).Decode(&verifyRes)
+
+	rr = executeRequest(f.router, "POST", "/auth/signup", map[string]string{
+		"signupToken": verifyRes.SignupToken,
+		"username":    username,
+		"displayName": "Delete Restore",
+		"birthdate":   "1998-04-04",
+	}, "", "")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on signup, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var signupRes struct {
+		RefreshToken string `json:"refreshToken"`
+		User         struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	_ = json.NewDecoder(rr.Body).Decode(&signupRes)
+
+	// Unauthenticated DELETE /me -> 401
+	rr = executeRequest(f.router, "DELETE", "/me", nil, "", "")
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 for unauthenticated DELETE /me, got %d", rr.Code)
+	}
+
+	// Authenticated DELETE /me -> 204 and clears refresh_token cookie
+	rr = executeRequest(f.router, "DELETE", "/me", nil, signupRes.User.ID, "user")
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for DELETE /me, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var cleared bool
+	for _, c := range rr.Result().Cookies() {
+		if c.Name == "refresh_token" && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Errorf("expected refresh_token cookie to be cleared on DELETE /me")
+	}
+
+	// Second DELETE /me -> 404
+	rr = executeRequest(f.router, "DELETE", "/me", nil, signupRes.User.ID, "user")
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for second DELETE /me, got %d", rr.Code)
+	}
+
+	// GET /me and GET /users/{username} -> 404 while soft-deleted
+	if rr := executeRequest(f.router, "GET", "/me", nil, signupRes.User.ID, "user"); rr.Code != http.StatusNotFound {
+		t.Errorf("expected 404 on GET /me while soft-deleted, got %d", rr.Code)
+	}
+	if rr := executeRequest(f.router, "GET", "/users/"+username, nil, "", ""); rr.Code != http.StatusNotFound {
+		t.Errorf("expected 404 on GET /users/{username} while soft-deleted, got %d", rr.Code)
+	}
+
+	// Refresh token revoked on soft delete -> 401
+	if rr := executeRequest(f.router, "POST", "/auth/refresh", map[string]string{"refreshToken": signupRes.RefreshToken}, "", ""); rr.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 on refresh after soft delete, got %d", rr.Code)
+	}
+
+	// POST /auth/restore validation checks
+	if rr := executeRequest(f.router, "POST", "/auth/restore", "bad-json", "", ""); rr.Code != http.StatusUnprocessableEntity {
+		t.Errorf("expected 422 on malformed JSON restore, got %d", rr.Code)
+	}
+	if rr := executeRequest(f.router, "POST", "/auth/restore", map[string]string{"email": email, "code": "123"}, "", ""); rr.Code != http.StatusUnprocessableEntity {
+		t.Errorf("expected 422 on short code restore, got %d", rr.Code)
+	}
+
+	// RequestCode with a non-existent email and restore -> 404
+	missingEmail := fmt.Sprintf("missing_%d@example.com", time.Now().UnixNano())
+	_ = executeRequest(f.router, "POST", "/auth/request-code", map[string]string{"email": missingEmail}, "", "")
+	if rr := executeRequest(f.router, "POST", "/auth/restore", map[string]string{"email": missingEmail, "code": extractLastOTP()}, "", ""); rr.Code != http.StatusNotFound {
+		t.Errorf("expected 404 restoring unknown user, got %d", rr.Code)
+	}
+
+	// Request fresh OTP for soft-deleted user using a separate authService with 0 cooldown
+	noCooldownCfg := *f.cfg
+	noCooldownCfg.OTPResendCooldown = 0
+	noCooldownAuth := services.NewAuthService(f.repo, f.mockMailer, &noCooldownCfg)
+	if err := noCooldownAuth.RequestCode(context.Background(), email); err != nil {
+		t.Fatalf("RequestCode failed: %v", err)
+	}
+	otp := extractLastOTP()
+
+	// POST /auth/verify while soft-deleted -> 403 Forbidden
+	if rr := executeRequest(f.router, "POST", "/auth/verify", map[string]string{"email": email, "code": otp}, "", ""); rr.Code != http.StatusForbidden {
+		t.Errorf("expected 403 on /auth/verify for soft-deleted user, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// Request another OTP and call POST /auth/restore -> 200 OK
+	if err := noCooldownAuth.RequestCode(context.Background(), email); err != nil {
+		t.Fatalf("RequestCode failed: %v", err)
+	}
+	otp2 := extractLastOTP()
+
+	// Wrong code on /auth/restore -> 401
+	if rr := executeRequest(f.router, "POST", "/auth/restore", map[string]string{"email": email, "code": "000000"}, "", ""); rr.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 on wrong code /auth/restore, got %d", rr.Code)
+	}
+
+	rr = executeRequest(f.router, "POST", "/auth/restore", map[string]string{"email": email, "code": otp2}, "", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /auth/restore, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// Verify GET /me and GET /users/{username} succeed again after restore
+	if rr := executeRequest(f.router, "GET", "/me", nil, signupRes.User.ID, "user"); rr.Code != http.StatusOK {
+		t.Errorf("expected 200 on GET /me after restore, got %d", rr.Code)
+	}
+	if rr := executeRequest(f.router, "GET", "/users/"+username, nil, "", ""); rr.Code != http.StatusOK {
+		t.Errorf("expected 200 on GET /users/{username} after restore, got %d", rr.Code)
+	}
+
+	// Brute-force lockout on /auth/restore after 5 failed attempts -> 401
+	if err := noCooldownAuth.RequestCode(context.Background(), email); err != nil {
+		t.Fatalf("RequestCode failed: %v", err)
+	}
+	for i := 0; i < 6; i++ {
+		rr := executeRequest(f.router, "POST", "/auth/restore", map[string]string{"email": email, "code": "000000"}, "", "")
+		if rr.Code != http.StatusUnauthorized {
+			t.Errorf("attempt %d: expected 401, got %d", i+1, rr.Code)
+		}
+	}
+
+	// Internal error branch (500) on AuthController.Restore when DB is closed
+	closedPool, err := db.NewAppPool(context.Background(), f.cfg.DatabaseURL)
+	if err == nil {
+		closedPool.Close()
+		brokenRepo := models.NewRepository(closedPool.Pool)
+		brokenAuthSvc := services.NewAuthService(brokenRepo, f.mockMailer, f.cfg)
+		brokenAuthCtrl := controllers.NewAuthController(brokenAuthSvc, f.cfg.JWTSecret)
+		brokenRouter := mux.NewRouter()
+		brokenRouter.HandleFunc("/auth/restore", brokenAuthCtrl.Restore).Methods(http.MethodPost)
+		rr = executeRequest(brokenRouter, "POST", "/auth/restore", map[string]string{"email": email, "code": "123456"}, "", "")
+		if rr.Code != http.StatusInternalServerError {
+			t.Errorf("expected 500 on DB failure in AuthController.Restore, got %d", rr.Code)
+		}
+	}
 }

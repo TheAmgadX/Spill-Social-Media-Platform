@@ -172,6 +172,7 @@ type e2eEnv struct {
 	mailer        *stubMailer
 	pool          *pgxpool.Pool
 	cfg           *config.Config
+	userService   *services.UserService
 
 	mu             sync.Mutex
 	createdUserIDs []string
@@ -276,6 +277,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 
 	authService := services.NewAuthService(repo, stubMail, cfg)
 	userService := services.NewUserService(repo, cfg.StoragePublicBaseURL)
+	userService.SetStorageClient(storageClient)
 	postService := services.NewPostService(repo, cfg.StoragePublicBaseURL)
 	commentService := services.NewCommentService(repo, cfg.StoragePublicBaseURL)
 	assetService := services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL)
@@ -307,6 +309,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		mailer:        stubMail,
 		pool:          appPool.Pool,
 		cfg:           cfg,
+		userService:   userService,
 	}
 
 	t.Cleanup(func() {
@@ -411,6 +414,19 @@ func (e *e2eEnv) doJSON(t *testing.T, client *http.Client, method, path, bearerT
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("HTTP %s %s failed: %v", method, path, err)
+	}
+	return resp
+}
+
+func (e *e2eEnv) doRawPut(t *testing.T, rawURL string, payload []byte) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPut, rawURL, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("failed to build PUT %s: %v", rawURL, err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("HTTP PUT %s failed: %v", rawURL, err)
 	}
 	return resp
 }

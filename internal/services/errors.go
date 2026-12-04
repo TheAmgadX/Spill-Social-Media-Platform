@@ -12,4 +12,5 @@ var (
 	ErrPayloadTooLarge = errors.New("payload too large")
 	ErrSelfFollow      = errors.New("users cannot follow themselves")
 	ErrAlreadyReady    = errors.New("asset is already marked as ready")
+	ErrAccountDeleted  = errors.New("account is scheduled for deletion; restore your account to log in")
 )

@@ -118,6 +118,12 @@ func TestConfig_Load_SuccessWithDefaults(t *testing.T) {
 	if cfg.OTPMaxAttempts != 5 {
 		t.Errorf("expected default OTPMaxAttempts 5, got %d", cfg.OTPMaxAttempts)
 	}
+	if cfg.UserRetentionPeriod != 24*time.Hour {
+		t.Errorf("expected default UserRetentionPeriod 24h, got %v", cfg.UserRetentionPeriod)
+	}
+	if cfg.UserCleanupInterval != 24*time.Hour {
+		t.Errorf("expected default UserCleanupInterval 24h, got %v", cfg.UserCleanupInterval)
+	}
 }
 
 func TestConfig_Load_CustomValuesAndInvalidParsing(t *testing.T) {
@@ -170,5 +176,24 @@ func TestConfig_Load_CustomValuesAndInvalidParsing(t *testing.T) {
 	}
 	if cfgCustom.OTPMaxAttempts != 3 {
 		t.Errorf("expected custom OTPMaxAttempts 3, got %d", cfgCustom.OTPMaxAttempts)
+	}
+
+	origRetention := os.Getenv("USER_RETENTION_PERIOD")
+	origInterval := os.Getenv("USER_CLEANUP_INTERVAL")
+	defer func() {
+		os.Setenv("USER_RETENTION_PERIOD", origRetention)
+		os.Setenv("USER_CLEANUP_INTERVAL", origInterval)
+	}()
+	os.Setenv("USER_RETENTION_PERIOD", "48h")
+	os.Setenv("USER_CLEANUP_INTERVAL", "12h")
+	cfgUserLifecycle, err := config.Load()
+	if err != nil {
+		t.Fatalf("unexpected error loading custom user lifecycle config: %v", err)
+	}
+	if cfgUserLifecycle.UserRetentionPeriod != 48*time.Hour {
+		t.Errorf("expected UserRetentionPeriod 48h, got %v", cfgUserLifecycle.UserRetentionPeriod)
+	}
+	if cfgUserLifecycle.UserCleanupInterval != 12*time.Hour {
+		t.Errorf("expected UserCleanupInterval 12h, got %v", cfgUserLifecycle.UserCleanupInterval)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -59,23 +61,32 @@ func main() {
 func runMigrationRoundTrip(ctx context.Context, pool *pgxpool.Pool) {
 	fmt.Println("\n[Migration] Running Round Trip (DOWN -> UP)...")
 
-	downSQL, err := os.ReadFile("migrations/000001_init.down.sql")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed reading down sql: %v\n", err)
+	downFiles, err := filepath.Glob("migrations/*.down.sql")
+	if err != nil || len(downFiles) == 0 {
+		fmt.Fprintf(os.Stderr, "Failed finding down migrations: %v\n", err)
 		os.Exit(1)
 	}
+	sort.Sort(sort.Reverse(sort.StringSlice(downFiles)))
 
-	upSQL, err := os.ReadFile("migrations/000001_init.up.sql")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed reading up sql: %v\n", err)
+	upFiles, err := filepath.Glob("migrations/*.up.sql")
+	if err != nil || len(upFiles) == 0 {
+		fmt.Fprintf(os.Stderr, "Failed finding up migrations: %v\n", err)
 		os.Exit(1)
 	}
+	sort.Strings(upFiles)
 
-	// Apply DOWN
+	// Apply DOWN in reverse order
 	t0 := time.Now()
-	if _, err := pool.Exec(ctx, string(downSQL)); err != nil {
-		fmt.Fprintf(os.Stderr, "Migration DOWN failed: %v\n", err)
-		os.Exit(1)
+	for _, f := range downFiles {
+		downSQL, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed reading down sql %s: %v\n", f, err)
+			os.Exit(1)
+		}
+		if _, err := pool.Exec(ctx, string(downSQL)); err != nil {
+			fmt.Fprintf(os.Stderr, "Migration DOWN (%s) failed: %v\n", f, err)
+			os.Exit(1)
+		}
 	}
 	fmt.Printf("Migration DOWN completed in %v\n", time.Since(t0))
 
@@ -88,11 +99,18 @@ func runMigrationRoundTrip(ctx context.Context, pool *pgxpool.Pool) {
 	}
 	fmt.Println("Verified: 0 public tables remaining after DOWN.")
 
-	// Apply UP
+	// Apply UP in forward order
 	t1 := time.Now()
-	if _, err := pool.Exec(ctx, string(upSQL)); err != nil {
-		fmt.Fprintf(os.Stderr, "Migration UP failed: %v\n", err)
-		os.Exit(1)
+	for _, f := range upFiles {
+		upSQL, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed reading up sql %s: %v\n", f, err)
+			os.Exit(1)
+		}
+		if _, err := pool.Exec(ctx, string(upSQL)); err != nil {
+			fmt.Fprintf(os.Stderr, "Migration UP (%s) failed: %v\n", f, err)
+			os.Exit(1)
+		}
 	}
 	fmt.Printf("Migration UP completed in %v\n", time.Since(t1))
 
