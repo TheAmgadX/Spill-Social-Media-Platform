@@ -1,5 +1,9 @@
 -- Parameterized, idempotent database seeder across ALL public tables.
--- Parameter $1: target total number of users (minimum 4; e.g., 100, 1000, 10000).
+-- Placeholders replaced safely by cmd/seed/main.go:
+--   __USERS__           : target total users (minimum 4)
+--   __POSTS_PER_USER__  : posts per user (e.g., 100)
+--   __LIKES_PER_POST__  : target likes per post (capped safely at total users)
+--   __COMMENTS_PER_POST__: comments per post
 -- Run with MIGRATION_DATABASE_URL (never with api_app).
 
 -- 1. Core demo users (4 fixed accounts)
@@ -11,7 +15,7 @@ VALUES
   ('11111111-1111-4111-8111-111111111104', 'eman',  'eman@example.com',  'Eman Aggan',   '2004-02-04', 'user')
 ON CONFLICT (id) DO NOTHING;
 
--- 2. Dynamic generated users from 5 up to $1 (supports user_00005 .. user_10000+)
+-- 2. Dynamic generated users from 5 up to __USERS__
 INSERT INTO public.users (id, username, email, display_name, birthdate, role)
 SELECT
   extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-user-' || g),
@@ -20,14 +24,14 @@ SELECT
   'Demo User ' || lpad(g::text, 5, '0'),
   (date '1991-01-01' + ((g * 37) % 4000)),
   'user'
-FROM generate_series(5, GREATEST($1::int, 4)) AS g
+FROM generate_series(5, GREATEST(__USERS__::int, 4)) AS g
 ON CONFLICT (id) DO NOTHING;
 
--- 3. Assets: Avatar assets (1 ready avatar for each of the first $1 users)
+-- 3. Assets: Avatar assets (1 ready avatar for each of the first __USERS__ users)
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 )
 INSERT INTO public.assets (
   id, owner_id, kind, storage_bucket, storage_key, original_filename,
@@ -54,7 +58,7 @@ ON CONFLICT (id) DO NOTHING;
 WITH target_users AS (
   SELECT id
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 )
 UPDATE public.users usr
 SET avatar_asset_id = extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-avatar-asset-' || u.id::text)
@@ -62,11 +66,11 @@ FROM target_users u
 WHERE usr.id = u.id
   AND usr.avatar_asset_id IS NULL;
 
--- 4. Assets: Post image assets (1 ready post_image per user for the first $1 users)
+-- 4. Assets: Post image assets (1 ready post_image per user for the first __USERS__ users)
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 )
 INSERT INTO public.assets (
   id, owner_id, kind, storage_bucket, storage_key, original_filename,
@@ -89,25 +93,25 @@ SELECT
 FROM target_users u
 ON CONFLICT (id) DO NOTHING;
 
--- 5. Follows (2 follows per user; trg_follows_counter updates counts)
+-- 5. Follows (3 follows per user; trg_follows_counter updates counts)
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn, count(*) OVER () AS total
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 )
 INSERT INTO public.follows (follower_id, followee_id)
 SELECT u1.id, u2.id
 FROM target_users u1
 JOIN target_users u2
-  ON u2.rn IN (((u1.rn) % u1.total) + 1, ((u1.rn + 2) % u1.total) + 1)
+  ON u2.rn IN (((u1.rn) % u1.total) + 1, ((u1.rn + 2) % u1.total) + 1, ((u1.rn + 5) % u1.total) + 1)
 WHERE u1.id <> u2.id
 ON CONFLICT (follower_id, followee_id) DO NOTHING;
 
--- 6. Posts (2 posts per user; GIN search_vector maintained automatically)
+-- 6. Posts (__POSTS_PER_USER__ posts per user -> total_users * __POSTS_PER_USER__)
 WITH target_users AS (
   SELECT id, username, row_number() OVER (ORDER BY id) AS rn, count(*) OVER () AS total
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 ),
 topics AS (
   SELECT ARRAY[
@@ -119,26 +123,32 @@ topics AS (
     'Performance testing and EXPLAIN ANALYZE plans verify index-only and GIN bitmap scans.'
   ] AS arr
 ),
-post_nums AS (
-  SELECT g, (SELECT total FROM target_users LIMIT 1) AS total
-  FROM generate_series(1, GREATEST($1::int, 4) * 2) AS g
+post_plan AS (
+  SELECT
+    u.id AS author_id,
+    u.username,
+    u.rn AS user_rn,
+    u.total AS total_users,
+    p_idx,
+    row_number() OVER (ORDER BY u.rn, p_idx) AS global_post_num
+  FROM target_users u
+  CROSS JOIN generate_series(1, GREATEST(__POSTS_PER_USER__::int, 1)) AS p_idx
 )
 INSERT INTO public.posts (id, author_id, body, created_at)
 SELECT
-  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || p.g),
-  u.id,
-  'Post #' || p.g || ' by @' || u.username || ': ' || t.arr[((p.g - 1) % array_length(t.arr, 1)) + 1],
-  now() - (((p.total * 2) - p.g) * interval '10 seconds')
-FROM post_nums p
-JOIN target_users u ON u.rn = ((p.g - 1) % p.total) + 1
+  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || pp.global_post_num),
+  pp.author_id,
+  'Post #' || pp.global_post_num || ' (u' || pp.user_rn || '-p' || pp.p_idx || ') by @' || pp.username || ': ' || t.arr[((pp.global_post_num - 1) % array_length(t.arr, 1)) + 1],
+  now() - ((pp.total_users * GREATEST(__POSTS_PER_USER__::int, 1) - pp.global_post_num) * interval '5 seconds')
+FROM post_plan pp
 CROSS JOIN topics t
 ON CONFLICT (id) DO NOTHING;
 
--- 7. Post Assets (attach each user's own ready post_image to their first seeded post; guaranteed same owner/author)
+-- 7. Post Assets (attach each user's own ready post_image to their first seeded post)
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 )
 INSERT INTO public.post_assets (post_id, asset_id, position)
 SELECT
@@ -147,63 +157,89 @@ SELECT
   0
 FROM target_users u
 JOIN public.posts p
-  ON p.id = extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || u.rn)
+  ON p.id = extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || (((u.rn - 1) * GREATEST(__POSTS_PER_USER__::int, 1)) + 1))
  AND p.author_id = u.id
 JOIN public.assets a
   ON a.id = extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-asset-' || u.id::text)
  AND a.owner_id = u.id
 ON CONFLICT DO NOTHING;
 
--- 8. Comments (2 comments per user; trg_comments_counter_row updates comment_count)
+-- 8. Comments (__COMMENTS_PER_POST__ comments per post across seeded posts)
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn, count(*) OVER () AS total
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 ),
-comment_nums AS (
-  SELECT g, (SELECT total FROM target_users LIMIT 1) AS total
-  FROM generate_series(1, GREATEST($1::int, 4) * 2) AS g
+post_pool AS (
+  SELECT
+    g AS post_num,
+    extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || g) AS post_id,
+    (SELECT total FROM target_users LIMIT 1) AS total_users
+  FROM generate_series(1, GREATEST(__USERS__::int, 4) * GREATEST(__COMMENTS_PER_POST__::int, 0) * 0 + GREATEST(__USERS__::int, 4) * GREATEST(__POSTS_PER_USER__::int, 1)) AS g
+),
+comment_plan AS (
+  SELECT
+    pp.post_num,
+    pp.post_id,
+    pp.total_users,
+    c_idx,
+    row_number() OVER (ORDER BY pp.post_num, c_idx) AS global_comment_num
+  FROM post_pool pp
+  CROSS JOIN generate_series(1, GREATEST(__COMMENTS_PER_POST__::int, 0)) AS c_idx
 )
 INSERT INTO public.comments (id, post_id, author_id, body, created_at)
 SELECT
-  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-comment-' || c.g),
-  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || (((c.g - 1) % (c.total * 2)) + 1)),
+  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-comment-' || cp.global_comment_num),
+  cp.post_id,
   u.id,
-  'Comment #' || c.g || ': Verified full-text search index and feed performance at scale.',
-  now() - (((c.total * 2) - c.g) * interval '5 seconds')
-FROM comment_nums c
-JOIN target_users u ON u.rn = ((c.g + 3) % c.total) + 1
+  'Comment #' || cp.global_comment_num || ' on post #' || cp.post_num || ': Verified GIN index and feed latency.',
+  now() - ((cp.total_users * GREATEST(__POSTS_PER_USER__::int, 1) * GREATEST(__COMMENTS_PER_POST__::int, 1) - cp.global_comment_num) * interval '2 seconds')
+FROM comment_plan cp
+JOIN target_users u ON u.rn = ((cp.global_comment_num + cp.post_num) % cp.total_users) + 1
 ON CONFLICT (id) DO NOTHING;
 
--- 9. Likes (3 likes per user; trg_likes_counter updates like_count)
+-- 9. Likes (__LIKES_PER_POST__ unique likes per post, safely capped at total users)
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn, count(*) OVER () AS total
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 ),
-like_nums AS (
-  SELECT g, (SELECT total FROM target_users LIMIT 1) AS total
-  FROM generate_series(1, GREATEST($1::int, 4) * 3) AS g
+post_pool AS (
+  SELECT
+    g AS post_num,
+    extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || g) AS post_id,
+    (SELECT total FROM target_users LIMIT 1) AS total_users
+  FROM generate_series(1, GREATEST(__USERS__::int, 4) * GREATEST(__POSTS_PER_USER__::int, 1)) AS g
+),
+like_plan AS (
+  SELECT
+    pp.post_num,
+    pp.post_id,
+    pp.total_users,
+    l_idx
+  FROM post_pool pp
+  CROSS JOIN generate_series(1, LEAST(GREATEST(__LIKES_PER_POST__::int, 0), (SELECT total FROM target_users LIMIT 1))) AS l_idx
 )
 INSERT INTO public.likes (user_id, post_id)
-SELECT
+SELECT DISTINCT ON (u.id, lp.post_id)
   u.id,
-  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || (((l.g - 1) % (l.total * 2)) + 1))
-FROM like_nums l
-JOIN target_users u ON u.rn = ((l.g * 3) % l.total) + 1
+  lp.post_id
+FROM like_plan lp
+JOIN target_users u ON u.rn = (((lp.post_num + lp.l_idx - 1) % lp.total_users) + 1)
+ORDER BY u.id, lp.post_id
 ON CONFLICT (user_id, post_id) DO NOTHING;
 
 -- 10. Shares (1 share per user; trg_shares_counter updates share_count)
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn, count(*) OVER () AS total
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 )
 INSERT INTO public.shares (id, user_id, post_id, quote)
 SELECT
   extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-share-' || u.id::text),
   u.id,
-  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || u.rn),
+  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || (((u.rn - 1) * GREATEST(__POSTS_PER_USER__::int, 1)) + 1)),
   'Sharing post #' || u.rn || ' — benchmarking Spill at scale.'
 FROM target_users u
 ON CONFLICT (user_id, post_id) DO NOTHING;
@@ -212,7 +248,7 @@ ON CONFLICT (user_id, post_id) DO NOTHING;
 WITH target_users AS (
   SELECT email, row_number() OVER (ORDER BY id) AS rn
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 )
 INSERT INTO public.login_codes (id, email, code_hash, attempts, expires_at, consumed_at, created_at)
 SELECT
@@ -230,7 +266,7 @@ ON CONFLICT (id) DO NOTHING;
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn
   FROM public.users
-  LIMIT $1::int
+  LIMIT __USERS__::int
 )
 INSERT INTO public.refresh_tokens (id, user_id, token_hash, user_agent, expires_at, last_used_at)
 SELECT
