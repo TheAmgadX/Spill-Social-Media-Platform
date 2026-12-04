@@ -15,7 +15,7 @@ import (
 type UserRepository interface {
 	GetUserByUsername(ctx context.Context, username string) (*models.UserDetail, error)
 	GetUserByID(ctx context.Context, id string) (*models.UserDetail, error)
-	UpdateUserProfile(ctx context.Context, id string, displayName *string, avatarAssetID *string, clearAvatar bool) (*models.UserDetail, error)
+	UpdateUserProfile(ctx context.Context, params models.UpdateUserProfileParams) (*models.UserDetail, error)
 	SoftDeleteUser(ctx context.Context, id string) error
 	PurgeDeletedUsers(ctx context.Context, cutoff time.Time, limit int) (*models.PurgeUsersResult, error)
 	Follow(ctx context.Context, followerID, followeeID string) (bool, error)
@@ -74,7 +74,10 @@ func (s *UserService) GetProfile(ctx context.Context, username string) (*views.P
 		ID:             u.ID,
 		Username:       u.Username,
 		DisplayName:    u.DisplayName,
+		Bio:            u.Bio,
 		AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+		CoverColor:     u.CoverColor,
+		CoverURL:       s.AssetURL(u.CoverStorageKey),
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -102,8 +105,11 @@ func (s *UserService) GetMe(ctx context.Context, userID string) (*views.PrivateU
 		Username:       u.Username,
 		Email:          u.Email,
 		DisplayName:    u.DisplayName,
+		Bio:            u.Bio,
 		Birthdate:      u.Birthdate.Format("2006-01-02"),
 		AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+		CoverColor:     u.CoverColor,
+		CoverURL:       s.AssetURL(u.CoverStorageKey),
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -113,15 +119,38 @@ func (s *UserService) GetMe(ctx context.Context, userID string) (*views.PrivateU
 }
 
 func (s *UserService) UpdateMe(ctx context.Context, userID string, displayName *string, avatarAssetID *string, clearAvatar bool) (*views.PrivateUserResponse, error) {
-	cleanUserID, cleanDisplayName, cleanAvatarAssetID, cleanClearAvatar, err := ValidateUpdateMe(userID, displayName, avatarAssetID, clearAvatar)
+	return s.UpdateMeWithInput(ctx, UpdateMeInput{
+		UserID:        userID,
+		DisplayName:   displayName,
+		AvatarAssetID: avatarAssetID,
+		ClearAvatar:   clearAvatar,
+	})
+}
+
+func (s *UserService) UpdateMeWithInput(ctx context.Context, in UpdateMeInput) (*views.PrivateUserResponse, error) {
+	clean, err := ValidateUpdateMeInput(in)
 	if err != nil {
 		return nil, err
 	}
 
-	u, err := s.repo.UpdateUserProfile(ctx, cleanUserID, cleanDisplayName, cleanAvatarAssetID, cleanClearAvatar)
+	u, err := s.repo.UpdateUserProfile(ctx, models.UpdateUserProfileParams{
+		ID:            clean.UserID,
+		Username:      clean.Username,
+		DisplayName:   clean.DisplayName,
+		Bio:           clean.Bio,
+		ClearBio:      clean.ClearBio,
+		CoverColor:    clean.CoverColor,
+		CoverAssetID:  clean.CoverAssetID,
+		ClearCover:    clean.ClearCover,
+		AvatarAssetID: clean.AvatarAssetID,
+		ClearAvatar:   clean.ClearAvatar,
+	})
 	if err != nil {
 		if errors.Is(err, models.ErrNotFound) {
 			return nil, ErrNotFound
+		}
+		if errors.Is(err, models.ErrUsernameTaken) {
+			return nil, fmt.Errorf("%w: %s", ErrConflict, err.Error())
 		}
 		return nil, fmt.Errorf("%w: %s", ErrValidation, err.Error())
 	}
@@ -135,8 +164,11 @@ func (s *UserService) UpdateMe(ctx context.Context, userID string, displayName *
 		Username:       u.Username,
 		Email:          u.Email,
 		DisplayName:    u.DisplayName,
+		Bio:            u.Bio,
 		Birthdate:      u.Birthdate.Format("2006-01-02"),
 		AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+		CoverColor:     u.CoverColor,
+		CoverURL:       s.AssetURL(u.CoverStorageKey),
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -220,7 +252,10 @@ func (s *UserService) GetFollowers(ctx context.Context, targetUserID string, lim
 			ID:             u.ID,
 			Username:       u.Username,
 			DisplayName:    u.DisplayName,
+			Bio:            u.Bio,
 			AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+			CoverColor:     u.CoverColor,
+			CoverURL:       s.AssetURL(u.CoverStorageKey),
 			Role:           u.Role,
 			FollowerCount:  u.FollowerCount,
 			FollowingCount: u.FollowingCount,
@@ -277,7 +312,10 @@ func (s *UserService) GetFollowing(ctx context.Context, targetUserID string, lim
 			ID:             u.ID,
 			Username:       u.Username,
 			DisplayName:    u.DisplayName,
+			Bio:            u.Bio,
 			AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+			CoverColor:     u.CoverColor,
+			CoverURL:       s.AssetURL(u.CoverStorageKey),
 			Role:           u.Role,
 			FollowerCount:  u.FollowerCount,
 			FollowingCount: u.FollowingCount,

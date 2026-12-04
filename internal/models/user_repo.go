@@ -16,6 +16,10 @@ type UserDetail struct {
 	Username         string
 	Email            string
 	DisplayName      string
+	Bio              *string
+	CoverColor       *string
+	CoverAssetID     *string
+	CoverStorageKey  *string
 	Birthdate        time.Time
 	AvatarAssetID    *string
 	AvatarStorageKey *string
@@ -25,6 +29,19 @@ type UserDetail struct {
 	CreatedAt        time.Time
 	DeletedAt        *time.Time
 	EdgeCreatedAt    *time.Time // for paginated follow edges
+}
+
+type UpdateUserProfileParams struct {
+	ID            string
+	Username      *string
+	DisplayName   *string
+	Bio           *string
+	ClearBio      bool
+	CoverColor    *string
+	CoverAssetID  *string
+	ClearCover    bool
+	AvatarAssetID *string
+	ClearAvatar   bool
 }
 
 type AssetObjectRef struct {
@@ -39,13 +56,15 @@ type PurgeUsersResult struct {
 	AssetsToDelete    []AssetObjectRef `json:"assets"`
 }
 
-// GetUserByUsername retrieves a public/private profile by case-insensitive username.
+// GetUserByUsername retrieves a public/private profile by username.
 func (r *Repository) GetUserByUsername(ctx context.Context, username string) (*UserDetail, error) {
 	query := `
-SELECT u.id, u.username, u.email, u.display_name, u.birthdate, u.avatar_asset_id,
-       a.storage_key, u.role, u.follower_count, u.following_count, u.created_at
+SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
+       ca.storage_key, u.birthdate, u.avatar_asset_id,
+       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at
 FROM public.users u
-LEFT JOIN public.assets a ON a.id = u.avatar_asset_id
+LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
+LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
 WHERE u.username = $1 AND u.deleted_at IS NULL;`
 
 	var u UserDetail
@@ -54,6 +73,10 @@ WHERE u.username = $1 AND u.deleted_at IS NULL;`
 		&u.Username,
 		&u.Email,
 		&u.DisplayName,
+		&u.Bio,
+		&u.CoverColor,
+		&u.CoverAssetID,
+		&u.CoverStorageKey,
 		&u.Birthdate,
 		&u.AvatarAssetID,
 		&u.AvatarStorageKey,
@@ -71,13 +94,15 @@ WHERE u.username = $1 AND u.deleted_at IS NULL;`
 	return &u, nil
 }
 
-// GetUserByID retrieves an active user by UUID including the avatar storage key.
+// GetUserByID retrieves an active user by UUID including avatar and cover storage keys.
 func (r *Repository) GetUserByID(ctx context.Context, id string) (*UserDetail, error) {
 	query := `
-SELECT u.id, u.username, u.email, u.display_name, u.birthdate, u.avatar_asset_id,
-       a.storage_key, u.role, u.follower_count, u.following_count, u.created_at
+SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
+       ca.storage_key, u.birthdate, u.avatar_asset_id,
+       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at
 FROM public.users u
-LEFT JOIN public.assets a ON a.id = u.avatar_asset_id
+LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
+LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
 WHERE u.id = $1 AND u.deleted_at IS NULL;`
 
 	var u UserDetail
@@ -86,6 +111,10 @@ WHERE u.id = $1 AND u.deleted_at IS NULL;`
 		&u.Username,
 		&u.Email,
 		&u.DisplayName,
+		&u.Bio,
+		&u.CoverColor,
+		&u.CoverAssetID,
+		&u.CoverStorageKey,
 		&u.Birthdate,
 		&u.AvatarAssetID,
 		&u.AvatarStorageKey,
@@ -103,25 +132,58 @@ WHERE u.id = $1 AND u.deleted_at IS NULL;`
 	return &u, nil
 }
 
-// UpdateUserProfile updates display_name and/or avatar_asset_id.
-func (r *Repository) UpdateUserProfile(ctx context.Context, id string, displayName *string, avatarAssetID *string, clearAvatar bool) (*UserDetail, error) {
+// UpdateUserProfile updates username, display_name, bio, cover, and/or avatar.
+func (r *Repository) UpdateUserProfile(ctx context.Context, params UpdateUserProfileParams) (*UserDetail, error) {
 	query := `
 UPDATE public.users
-SET display_name = COALESCE($2, display_name),
+SET username = COALESCE($2, username),
+    display_name = COALESCE($3, display_name),
+    bio = CASE
+      WHEN $4::boolean THEN NULL
+      WHEN $5::text IS NOT NULL THEN $5::text
+      ELSE bio
+    END,
+    cover_color = CASE
+      WHEN $6::boolean THEN NULL
+      WHEN $7::text IS NOT NULL THEN $7::text
+      WHEN $8::uuid IS NOT NULL THEN NULL
+      ELSE cover_color
+    END,
+    cover_asset_id = CASE
+      WHEN $6::boolean THEN NULL
+      WHEN $8::uuid IS NOT NULL THEN $8::uuid
+      WHEN $7::text IS NOT NULL THEN NULL
+      ELSE cover_asset_id
+    END,
     avatar_asset_id = CASE
-      WHEN $3::boolean THEN NULL
-      WHEN $4::uuid IS NOT NULL THEN $4::uuid
+      WHEN $9::boolean THEN NULL
+      WHEN $10::uuid IS NOT NULL THEN $10::uuid
       ELSE avatar_asset_id
     END
 WHERE id = $1 AND deleted_at IS NULL
-RETURNING id, username, email, display_name, birthdate, avatar_asset_id, role, follower_count, following_count, created_at;`
+RETURNING id, username, email, display_name, bio, cover_color, cover_asset_id, birthdate, avatar_asset_id, role, follower_count, following_count, created_at;`
 
 	var u UserDetail
-	err := r.db.QueryRow(ctx, query, id, displayName, clearAvatar, avatarAssetID).Scan(
+	err := r.db.QueryRow(
+		ctx, query,
+		params.ID,
+		params.Username,
+		params.DisplayName,
+		params.ClearBio,
+		params.Bio,
+		params.ClearCover,
+		params.CoverColor,
+		params.CoverAssetID,
+		params.ClearAvatar,
+		params.AvatarAssetID,
+	).Scan(
 		&u.ID,
 		&u.Username,
 		&u.Email,
 		&u.DisplayName,
+		&u.Bio,
+		&u.CoverColor,
+		&u.CoverAssetID,
 		&u.Birthdate,
 		&u.AvatarAssetID,
 		&u.Role,
@@ -132,6 +194,12 @@ RETURNING id, username, email, display_name, birthdate, avatar_asset_id, role, f
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
+			if pgErr.Code == "23505" {
+				return nil, ErrUsernameTaken
+			}
+			if pgErr.Code == "23514" {
+				return nil, fmt.Errorf("constraint validation error: %s", pgErr.Message)
+			}
 			if pgErr.Code == "P0001" {
 				return nil, fmt.Errorf("trigger validation error: %s", pgErr.Message)
 			}
@@ -145,10 +213,14 @@ RETURNING id, username, email, display_name, birthdate, avatar_asset_id, role, f
 		return nil, fmt.Errorf("failed to update user profile: %w", err)
 	}
 
-	// Fetch avatar storage key if present
 	if u.AvatarAssetID != nil {
 		if err := r.db.QueryRow(ctx, `SELECT storage_key FROM public.assets WHERE id = $1`, *u.AvatarAssetID).Scan(&u.AvatarStorageKey); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("failed to load avatar storage key: %w", err)
+		}
+	}
+	if u.CoverAssetID != nil {
+		if err := r.db.QueryRow(ctx, `SELECT storage_key FROM public.assets WHERE id = $1`, *u.CoverAssetID).Scan(&u.CoverStorageKey); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("failed to load cover storage key: %w", err)
 		}
 	}
 
@@ -163,11 +235,13 @@ func (r *Repository) GetFollowers(ctx context.Context, followeeID string, limit 
 
 	if cursorTime != nil && cursorID != "" {
 		query = `
-SELECT u.id, u.username, u.email, u.display_name, u.birthdate, u.avatar_asset_id,
-       a.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
+SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
+       ca.storage_key, u.birthdate, u.avatar_asset_id,
+       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
 FROM public.follows f
 JOIN public.users u ON u.id = f.follower_id
-LEFT JOIN public.assets a ON a.id = u.avatar_asset_id
+LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
+LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
 WHERE f.followee_id = $1
   AND u.deleted_at IS NULL
   AND (f.created_at, f.follower_id) < ($2, $3::uuid)
@@ -176,11 +250,13 @@ LIMIT $4;`
 		rows, err = r.db.Query(ctx, query, followeeID, *cursorTime, cursorID, limit)
 	} else {
 		query = `
-SELECT u.id, u.username, u.email, u.display_name, u.birthdate, u.avatar_asset_id,
-       a.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
+SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
+       ca.storage_key, u.birthdate, u.avatar_asset_id,
+       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
 FROM public.follows f
 JOIN public.users u ON u.id = f.follower_id
-LEFT JOIN public.assets a ON a.id = u.avatar_asset_id
+LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
+LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
 WHERE f.followee_id = $1
   AND u.deleted_at IS NULL
 ORDER BY f.created_at DESC, f.follower_id DESC
@@ -202,6 +278,10 @@ LIMIT $2;`
 			&u.Username,
 			&u.Email,
 			&u.DisplayName,
+			&u.Bio,
+			&u.CoverColor,
+			&u.CoverAssetID,
+			&u.CoverStorageKey,
 			&u.Birthdate,
 			&u.AvatarAssetID,
 			&u.AvatarStorageKey,
@@ -227,11 +307,13 @@ func (r *Repository) GetFollowing(ctx context.Context, followerID string, limit 
 
 	if cursorTime != nil && cursorID != "" {
 		query = `
-SELECT u.id, u.username, u.email, u.display_name, u.birthdate, u.avatar_asset_id,
-       a.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
+SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
+       ca.storage_key, u.birthdate, u.avatar_asset_id,
+       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
 FROM public.follows f
 JOIN public.users u ON u.id = f.followee_id
-LEFT JOIN public.assets a ON a.id = u.avatar_asset_id
+LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
+LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
 WHERE f.follower_id = $1
   AND u.deleted_at IS NULL
   AND (f.created_at, f.followee_id) < ($2, $3::uuid)
@@ -240,11 +322,13 @@ LIMIT $4;`
 		rows, err = r.db.Query(ctx, query, followerID, *cursorTime, cursorID, limit)
 	} else {
 		query = `
-SELECT u.id, u.username, u.email, u.display_name, u.birthdate, u.avatar_asset_id,
-       a.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
+SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
+       ca.storage_key, u.birthdate, u.avatar_asset_id,
+       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
 FROM public.follows f
 JOIN public.users u ON u.id = f.followee_id
-LEFT JOIN public.assets a ON a.id = u.avatar_asset_id
+LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
+LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
 WHERE f.follower_id = $1
   AND u.deleted_at IS NULL
 ORDER BY f.created_at DESC, f.followee_id DESC
@@ -266,6 +350,10 @@ LIMIT $2;`
 			&u.Username,
 			&u.Email,
 			&u.DisplayName,
+			&u.Bio,
+			&u.CoverColor,
+			&u.CoverAssetID,
+			&u.CoverStorageKey,
 			&u.Birthdate,
 			&u.AvatarAssetID,
 			&u.AvatarStorageKey,

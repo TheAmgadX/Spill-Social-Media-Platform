@@ -42,9 +42,9 @@ func (c *callCountingUserRepo) GetUserByUsername(ctx context.Context, username s
 	return c.FakeUserRepo.GetUserByUsername(ctx, username)
 }
 
-func (c *callCountingUserRepo) UpdateUserProfile(ctx context.Context, id string, displayName *string, avatarAssetID *string, clearAvatar bool) (*models.UserDetail, error) {
+func (c *callCountingUserRepo) UpdateUserProfile(ctx context.Context, params models.UpdateUserProfileParams) (*models.UserDetail, error) {
 	c.updateCalls++
-	return c.FakeUserRepo.UpdateUserProfile(ctx, id, displayName, avatarAssetID, clearAvatar)
+	return c.FakeUserRepo.UpdateUserProfile(ctx, params)
 }
 
 func (c *callCountingUserRepo) Follow(ctx context.Context, followerID, followeeID string) (bool, error) {
@@ -167,6 +167,82 @@ func TestUserService_ValidateUpdateMe(t *testing.T) {
 			_, _, _, _, err := services.ValidateUpdateMe(tt.userID, tt.displayName, tt.avatarAssetID, tt.clearAvatar)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("ValidateUpdateMe() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestUserService_ValidateUpdateMeInput(t *testing.T) {
+	validUser := uuid.NewString()
+	validAsset := uuid.NewString()
+
+	tests := []struct {
+		name    string
+		input   services.UpdateMeInput
+		wantErr bool
+	}{
+		{
+			name:    "Valid username update",
+			input:   services.UpdateMeInput{UserID: validUser, Username: stringPtr("new_handle_99")},
+			wantErr: false,
+		},
+		{
+			name:    "Invalid username uppercase",
+			input:   services.UpdateMeInput{UserID: validUser, Username: stringPtr("BadHandle")},
+			wantErr: true,
+		},
+		{
+			name:    "Valid bio update",
+			input:   services.UpdateMeInput{UserID: validUser, Bio: stringPtr("Building cool stuff in Go.")},
+			wantErr: false,
+		},
+		{
+			name:    "Valid clear bio",
+			input:   services.UpdateMeInput{UserID: validUser, ClearBio: true},
+			wantErr: false,
+		},
+		{
+			name:    "Bio > 250 runes",
+			input:   services.UpdateMeInput{UserID: validUser, Bio: stringPtr(strings.Repeat("a", 251))},
+			wantErr: true,
+		},
+		{
+			name:    "Conflicting bio and clearBio",
+			input:   services.UpdateMeInput{UserID: validUser, Bio: stringPtr("hi"), ClearBio: true},
+			wantErr: true,
+		},
+		{
+			name:    "Valid coverColor hex",
+			input:   services.UpdateMeInput{UserID: validUser, CoverColor: stringPtr("#1DA1F2")},
+			wantErr: false,
+		},
+		{
+			name:    "Invalid coverColor missing hash",
+			input:   services.UpdateMeInput{UserID: validUser, CoverColor: stringPtr("1DA1F2")},
+			wantErr: true,
+		},
+		{
+			name:    "Valid coverAssetId",
+			input:   services.UpdateMeInput{UserID: validUser, CoverAssetID: &validAsset},
+			wantErr: false,
+		},
+		{
+			name:    "Conflicting coverColor and coverAssetId",
+			input:   services.UpdateMeInput{UserID: validUser, CoverColor: stringPtr("#123456"), CoverAssetID: &validAsset},
+			wantErr: true,
+		},
+		{
+			name:    "Valid clearCover",
+			input:   services.UpdateMeInput{UserID: validUser, ClearCover: true},
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := services.ValidateUpdateMeInput(tt.input)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ValidateUpdateMeInput() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}

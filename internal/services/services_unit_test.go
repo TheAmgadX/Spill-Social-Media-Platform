@@ -279,23 +279,45 @@ func (f *FakeUserRepo) GetUserByID(ctx context.Context, id string) (*models.User
 	return nil, models.ErrNotFound
 }
 
-func (f *FakeUserRepo) UpdateUserProfile(ctx context.Context, id string, displayName *string, avatarAssetID *string, clearAvatar bool) (*models.UserDetail, error) {
+func (f *FakeUserRepo) UpdateUserProfile(ctx context.Context, params models.UpdateUserProfileParams) (*models.UserDetail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	u, ok := f.users[id]
+	u, ok := f.users[params.ID]
 	if !ok || u.DeletedAt != nil {
 		return nil, models.ErrNotFound
 	}
-	if displayName != nil {
-		u.DisplayName = *displayName
+	if params.DisplayName != nil {
+		u.DisplayName = *params.DisplayName
 	}
-	if clearAvatar {
+	if params.Bio != nil {
+		u.Bio = params.Bio
+	}
+	if params.Username != nil {
+		for otherID, other := range f.users {
+			if otherID != params.ID && other.DeletedAt == nil && strings.EqualFold(other.Username, *params.Username) {
+				return nil, models.ErrUsernameTaken
+			}
+		}
+		u.Username = *params.Username
+	}
+	if params.CoverColor != nil {
+		u.CoverColor = params.CoverColor
+	}
+	if params.ClearAvatar {
 		u.AvatarAssetID = nil
 		u.AvatarStorageKey = nil
-	} else if avatarAssetID != nil {
-		u.AvatarAssetID = avatarAssetID
-		k := "u/" + id + "/" + *avatarAssetID + ".png"
+	} else if params.AvatarAssetID != nil {
+		u.AvatarAssetID = params.AvatarAssetID
+		k := "u/" + params.ID + "/" + *params.AvatarAssetID + ".png"
 		u.AvatarStorageKey = &k
+	}
+	if params.ClearCover {
+		u.CoverAssetID = nil
+		u.CoverStorageKey = nil
+	} else if params.CoverAssetID != nil {
+		u.CoverAssetID = params.CoverAssetID
+		k := "u/" + params.ID + "/" + *params.CoverAssetID + ".png"
+		u.CoverStorageKey = &k
 	}
 	return u, nil
 }
@@ -1418,7 +1440,6 @@ func TestUserService_FullSuite(t *testing.T) {
 	if err != nil || cleared.AvatarURL != nil {
 		t.Fatalf("failed clearing avatar: %v", err)
 	}
-
 	// Follow & Unfollow
 	_, err = svc.FollowUser(ctx, u1ID, nonExistentID)
 	if !errors.Is(err, services.ErrNotFound) {
