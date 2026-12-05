@@ -63,7 +63,12 @@ tags:
     description: Presigned image uploads via Supabase Storage
   - name: Search
     description: Full-text and prefix search across users, posts, and comments (Elasticsearch when configured, PostgreSQL fallback)
-
+  - name: Moderation
+    description: User blocking and blocked users list
+  - name: Feedback
+    description: User feedback and support submissions
+  - name: History
+    description: User activity history log
 # ─────────────────────────────────────────────────────────────
 # Reusable Components
 # ─────────────────────────────────────────────────────────────
@@ -851,7 +856,126 @@ components:
               - $ref: "#/components/schemas/CommentResponse"
         pagination:
           $ref: "#/components/schemas/PaginationMeta"
+# ── Moderation / Blocks DTOs ──────────────────────────
+    BlockStateResponse:
+      type: object
+      required: [blocked]
+      properties:
+        blocked:
+          type: boolean
 
+    BlockedUserItem:
+      type: object
+      required: [id, username, displayName, bio, avatarUrl, blockedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        displayName:
+          type: string
+        bio:
+          type:
+            - string
+            - "null"
+        avatarUrl:
+          type:
+            - string
+            - "null"
+          format: uri
+        blockedAt:
+          type: string
+          format: date-time
+
+    BlockedUsersListResponse:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type:
+            - array
+            - "null"
+          items:
+            $ref: "#/components/schemas/BlockedUserItem"
+        pagination:
+          $ref: "#/components/schemas/PaginationMeta"
+
+    # ── Feedback DTOs ───────────────────────────────────────
+    CreateFeedbackRequest:
+      type: object
+      required: [category, message]
+      properties:
+        category:
+          type: string
+          minLength: 1
+          maxLength: 50
+          pattern: ".*\\S.*"
+          description: Trimmed length 1–50 characters.
+          example: "bug"
+        message:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: ".*\\S.*"
+          description: Trimmed length 1–2000 characters.
+          example: "Feed pagination works smoothly after latest update."
+
+    FeedbackResponse:
+      type: object
+      required: [id, category, message, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Populated when submitted with a valid Bearer token; omitted or null for anonymous callers.
+        category:
+          type: string
+        message:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    # ── History DTOs ────────────────────────────────────────
+    HistoryEntryView:
+      type: object
+      required: [id, action, metadata, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        action:
+          type: string
+        entityType:
+          type: string
+        entityId:
+          type: string
+          format: uuid
+        metadata:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+
+    HistoryListResponse:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type:
+            - array
+            - "null"
+          items:
+            $ref: "#/components/schemas/HistoryEntryView"
+        pagination:
+          $ref: "#/components/schemas/PaginationMeta"
   # ── Reusable Error Responses ───────────────────────────────
   responses:
     BadRequest:
@@ -4028,3 +4152,216 @@ paths:
           - "With Elasticsearch enabled, verify newly created/edited/deleted users, posts, and comments are reflected in `GET /search` (and soft-deleted rows remain excluded by PostgreSQL hydration)."
           - "With PostgreSQL fallback (`ELASTICSEARCH_URL` unset), verify `q` supports `websearch_to_tsquery` operators without SQL syntax errors."
           - "Verify soft-deleted posts and comments never appear in search results."
+# ═══════════════════════════════════════════════════════════
+  # MODERATION (BLOCKS), FEEDBACK & HISTORY
+  # ═══════════════════════════════════════════════════════════
+
+  /users/{id}/block:
+    put:
+      operationId: blockUser
+      summary: Block a user
+      description: Idempotently blocks the target user `{id}` for the authenticated caller and returns `{"blocked": true}`. Self-blocking is rejected with `422`.
+      tags: [Moderation]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/UserIdParam"
+      responses:
+        "200":
+          description: User block state updated.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockStateResponse"
+              example:
+                blocked: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Invalid target user UUID or attempted self-block.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    delete:
+      operationId: unblockUser
+      summary: Unblock a user
+      description: Idempotently removes a block on target user `{id}` for the authenticated caller and returns `{"blocked": false}`.
+      tags: [Moderation]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/UserIdParam"
+      responses:
+        "200":
+          description: User block removed.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockStateResponse"
+              example:
+                blocked: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Invalid target user UUID.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /me/blocks:
+    get:
+      operationId: listBlockedUsers
+      summary: List users blocked by the authenticated user
+      description: Returns keyset-paginated users blocked by the authenticated caller, ordered by block timestamp descending.
+      tags: [Moderation]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/CursorParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Paginated list of blocked users.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockedUsersListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: Invalid pagination cursor.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /feedback:
+    post:
+      operationId: createFeedback
+      summary: Submit user feedback
+      description: Submits a feedback entry (`category` 1–50 chars, `message` 1–2000 chars). Uses `OptionalAuth` so authenticated callers attach `userId` while anonymous callers can also submit feedback.
+      tags: [Feedback]
+      security:
+        - {}
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFeedbackRequest"
+      responses:
+        "201":
+          description: Feedback recorded.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          description: Validation error on `category` or `message`.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /me/history:
+    get:
+      operationId: getHistory
+      summary: List authenticated user's activity history
+      description: Returns keyset-paginated activity history entries for the authenticated user, ordered newest-first.
+      tags: [History]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/CursorParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Paginated activity history.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HistoryListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: Invalid pagination cursor.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    delete:
+      operationId: clearHistory
+      summary: Clear authenticated user's activity history
+      description: Permanently deletes all history records belonging to the authenticated user and returns `204 No Content`.
+      tags: [History]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+      responses:
+        "204":
+          description: User history cleared.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
