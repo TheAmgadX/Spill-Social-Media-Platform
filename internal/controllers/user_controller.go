@@ -254,10 +254,11 @@ func (c *UserController) GetFollowers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	currentUserID := middleware.GetUserID(r.Context())
 	limit := parseLimit(r, 20, 50)
 	cursor := r.URL.Query().Get("cursor")
 
-	res, err := c.userService.GetFollowers(r.Context(), targetID, limit, cursor)
+	res, err := c.userService.GetFollowers(r.Context(), targetID, currentUserID, limit, cursor)
 	if err != nil {
 		handleServiceError(w, r, err)
 		return
@@ -274,10 +275,11 @@ func (c *UserController) GetFollowing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	currentUserID := middleware.GetUserID(r.Context())
 	limit := parseLimit(r, 20, 50)
 	cursor := r.URL.Query().Get("cursor")
 
-	res, err := c.userService.GetFollowing(r.Context(), targetID, limit, cursor)
+	res, err := c.userService.GetFollowing(r.Context(), targetID, currentUserID, limit, cursor)
 	if err != nil {
 		handleServiceError(w, r, err)
 		return

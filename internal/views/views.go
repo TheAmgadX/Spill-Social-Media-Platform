@@ -88,6 +88,8 @@ type PublicUserResponse struct {
 	Role           string  `json:"role"`
 	FollowerCount  int     `json:"followerCount"`
 	FollowingCount int     `json:"followingCount"`
+	IsFollowing    bool    `json:"is_following"`
+	IsFollowedBy   bool    `json:"is_followed_by"`
 	CreatedAt      string  `json:"createdAt"`
 }
 

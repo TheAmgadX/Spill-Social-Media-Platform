@@ -70,10 +70,10 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 			r.Handle(prefix+"/search", optionalAuth(http.HandlerFunc(cfg.SearchController.Search))).Methods(http.MethodGet)
 		}
 
-		// Public users endpoints
+		// Public users endpoints (with OptionalAuth for follow state flags)
 		if cfg.UserController != nil {
-			r.HandleFunc(prefix+"/users/{id}/followers", cfg.UserController.GetFollowers).Methods(http.MethodGet)
-			r.HandleFunc(prefix+"/users/{id}/following", cfg.UserController.GetFollowing).Methods(http.MethodGet)
+			r.Handle(prefix+"/users/{id}/followers", optionalAuth(http.HandlerFunc(cfg.UserController.GetFollowers))).Methods(http.MethodGet)
+			r.Handle(prefix+"/users/{id}/following", optionalAuth(http.HandlerFunc(cfg.UserController.GetFollowing))).Methods(http.MethodGet)
 			r.HandleFunc(prefix+"/users/{username}", cfg.UserController.GetProfile).Methods(http.MethodGet)
 		}
 
@@ -105,9 +105,14 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 		// Posts & Feed
 		if cfg.PostController != nil {
 			handleProtected("/feed", cfg.PostController.GetFeed, http.MethodGet)
+			handleProtected("/me/deleted-posts", cfg.PostController.GetDeletedPosts, http.MethodGet)
+			handleProtected("/me/hidden-posts", cfg.PostController.GetHiddenPosts, http.MethodGet)
 			handleProtected("/posts", cfg.PostController.CreatePost, http.MethodPost)
 			handleProtected("/posts/{id}", cfg.PostController.UpdatePost, http.MethodPatch)
 			handleProtected("/posts/{id}", cfg.PostController.DeletePost, http.MethodDelete)
+			handleProtected("/posts/{id}/restore", cfg.PostController.RestorePost, http.MethodPost)
+			handleProtected("/posts/{id}/hide", cfg.PostController.HidePost, http.MethodPost)
+			handleProtected("/posts/{id}/hide", cfg.PostController.UnhidePost, http.MethodDelete)
 		}
 
 		// Interactions

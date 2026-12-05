@@ -57,14 +57,14 @@ func (c *callCountingUserRepo) Unfollow(ctx context.Context, followerID, followe
 	return c.FakeUserRepo.Unfollow(ctx, followerID, followeeID)
 }
 
-func (c *callCountingUserRepo) GetFollowers(ctx context.Context, followeeID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
+func (c *callCountingUserRepo) GetFollowers(ctx context.Context, followeeID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
 	c.followersCalls++
-	return c.FakeUserRepo.GetFollowers(ctx, followeeID, limit, cursorTime, cursorID)
+	return c.FakeUserRepo.GetFollowers(ctx, followeeID, currentUserID, limit, cursorTime, cursorID)
 }
 
-func (c *callCountingUserRepo) GetFollowing(ctx context.Context, followerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
+func (c *callCountingUserRepo) GetFollowing(ctx context.Context, followerID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
 	c.followingCalls++
-	return c.FakeUserRepo.GetFollowing(ctx, followerID, limit, cursorTime, cursorID)
+	return c.FakeUserRepo.GetFollowing(ctx, followerID, currentUserID, limit, cursorTime, cursorID)
 }
 
 func (c *callCountingUserRepo) SoftDeleteUser(ctx context.Context, id string) error {
@@ -342,6 +342,65 @@ func TestUserService_ValidateFollowersAndFollowing(t *testing.T) {
 	}
 }
 
+func TestUserService_FollowRelationshipFlags(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeUserRepo()
+	svc := services.NewUserService(repo, "https://storage.local")
+
+	viewerID := uuid.NewString()
+	targetID := uuid.NewString()
+	mutualID := uuid.NewString()
+	oneWayFollowerID := uuid.NewString()
+
+	repo.users[viewerID] = &models.UserDetail{ID: viewerID, Username: "viewer"}
+	repo.users[targetID] = &models.UserDetail{ID: targetID, Username: "target"}
+	repo.users[mutualID] = &models.UserDetail{ID: mutualID, Username: "mutual"}
+	repo.users[oneWayFollowerID] = &models.UserDetail{ID: oneWayFollowerID, Username: "fan_only"}
+
+	// Setup relationships:
+	// viewer -> target (viewer follows target)
+	// viewer -> mutual AND mutual -> viewer (mutual follow)
+	// oneWayFollower -> viewer (follows viewer, viewer does NOT follow back)
+	_, _ = svc.FollowUser(ctx, viewerID, targetID)
+	_, _ = svc.FollowUser(ctx, viewerID, mutualID)
+	_, _ = svc.FollowUser(ctx, mutualID, viewerID)
+	_, _ = svc.FollowUser(ctx, oneWayFollowerID, viewerID)
+
+	// viewer's followers include mutual (is_following=true, is_followed_by=true)
+	// and fan_only (is_following=false, is_followed_by=true).
+	followersRes, err := svc.GetFollowers(ctx, viewerID, viewerID, 20, "")
+	if err != nil {
+		t.Fatalf("GetFollowers failed: %v", err)
+	}
+	flagsByID := make(map[string][2]bool)
+	for _, u := range followersRes.Data {
+		flagsByID[u.ID] = [2]bool{u.IsFollowing, u.IsFollowedBy}
+	}
+	if flagsByID[mutualID] != [2]bool{true, true} {
+		t.Fatalf("expected mutual flags [true true], got %v", flagsByID[mutualID])
+	}
+	if flagsByID[oneWayFollowerID] != [2]bool{false, true} {
+		t.Fatalf("expected oneWayFollower flags [false true], got %v", flagsByID[oneWayFollowerID])
+	}
+
+	// viewer's following includes target (is_following=true, is_followed_by=false)
+	// and mutual (is_following=true, is_followed_by=true).
+	followingRes, err := svc.GetFollowing(ctx, viewerID, viewerID, 20, "")
+	if err != nil {
+		t.Fatalf("GetFollowing failed: %v", err)
+	}
+	followingFlagsByID := make(map[string][2]bool)
+	for _, u := range followingRes.Data {
+		followingFlagsByID[u.ID] = [2]bool{u.IsFollowing, u.IsFollowedBy}
+	}
+	if followingFlagsByID[targetID] != [2]bool{true, false} {
+		t.Fatalf("expected target flags [true false], got %v", followingFlagsByID[targetID])
+	}
+	if followingFlagsByID[mutualID] != [2]bool{true, true} {
+		t.Fatalf("expected mutual flags [true true], got %v", followingFlagsByID[mutualID])
+	}
+}
+
 func TestUserService_FailFastZeroRepoCalls(t *testing.T) {
 	repo := newCallCountingUserRepo()
 	svc := services.NewUserService(repo, "https://storage.local")
@@ -394,7 +453,7 @@ func TestUserService_FailFastZeroRepoCalls(t *testing.T) {
 	}
 
 	// 6. GetFollowers invalid target -> 0 repo calls
-	_, err = svc.GetFollowers(ctx, "invalid-uuid", 20, "")
+	_, err = svc.GetFollowers(ctx, "invalid-uuid", "", 20, "")
 	if !errors.Is(err, services.ErrValidation) {
 		t.Fatalf("expected ErrValidation on invalid target in GetFollowers, got %v", err)
 	}
@@ -403,7 +462,7 @@ func TestUserService_FailFastZeroRepoCalls(t *testing.T) {
 	}
 
 	// 7. GetFollowing invalid target -> 0 repo calls
-	_, err = svc.GetFollowing(ctx, "invalid-uuid", 20, "")
+	_, err = svc.GetFollowing(ctx, "invalid-uuid", "", 20, "")
 	if !errors.Is(err, services.ErrValidation) {
 		t.Fatalf("expected ErrValidation on invalid target in GetFollowing, got %v", err)
 	}

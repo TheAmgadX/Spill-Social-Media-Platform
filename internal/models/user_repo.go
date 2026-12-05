@@ -26,6 +26,8 @@ type UserDetail struct {
 	Role             string
 	FollowerCount    int
 	FollowingCount   int
+	IsFollowing      bool
+	IsFollowedBy     bool
 	CreatedAt        time.Time
 	DeletedAt        *time.Time
 	EdgeCreatedAt    *time.Time // for paginated follow edges
@@ -227,8 +229,14 @@ RETURNING id, username, email, display_name, bio, cover_color, cover_asset_id, b
 	return &u, nil
 }
 
-// GetFollowers returns users following followeeID, ordered by edge created_at DESC, follower_id DESC.
-func (r *Repository) GetFollowers(ctx context.Context, followeeID string, limit int, cursorTime *time.Time, cursorID string) ([]*UserDetail, error) {
+// GetFollowers returns users following followeeID, ordered by edge created_at DESC, follower_id DESC,
+// along with is_following and is_followed_by flags relative to currentUserID.
+func (r *Repository) GetFollowers(ctx context.Context, followeeID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*UserDetail, error) {
+	var viewerArg any
+	if currentUserID != "" {
+		viewerArg = currentUserID
+	}
+
 	var query string
 	var rows pgx.Rows
 	var err error
@@ -237,31 +245,49 @@ func (r *Repository) GetFollowers(ctx context.Context, followeeID string, limit 
 		query = `
 SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
        ca.storage_key, u.birthdate, u.avatar_asset_id,
-       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
+       aa.storage_key, u.role, u.follower_count, u.following_count,
+       CASE WHEN $1::uuid IS NULL THEN FALSE ELSE EXISTS (
+           SELECT 1 FROM public.follows f_out
+           WHERE f_out.follower_id = $1::uuid AND f_out.followee_id = u.id
+       ) END AS is_following,
+       CASE WHEN $1::uuid IS NULL THEN FALSE ELSE EXISTS (
+           SELECT 1 FROM public.follows f_in
+           WHERE f_in.follower_id = u.id AND f_in.followee_id = $1::uuid
+       ) END AS is_followed_by,
+       u.created_at, f.created_at
 FROM public.follows f
 JOIN public.users u ON u.id = f.follower_id
 LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
 LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
-WHERE f.followee_id = $1
+WHERE f.followee_id = $2::uuid
   AND u.deleted_at IS NULL
-  AND (f.created_at, f.follower_id) < ($2, $3::uuid)
+  AND (f.created_at, f.follower_id) < ($3, $4::uuid)
 ORDER BY f.created_at DESC, f.follower_id DESC
-LIMIT $4;`
-		rows, err = r.db.Query(ctx, query, followeeID, *cursorTime, cursorID, limit)
+LIMIT $5;`
+		rows, err = r.db.Query(ctx, query, viewerArg, followeeID, *cursorTime, cursorID, limit)
 	} else {
 		query = `
 SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
        ca.storage_key, u.birthdate, u.avatar_asset_id,
-       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
+       aa.storage_key, u.role, u.follower_count, u.following_count,
+       CASE WHEN $1::uuid IS NULL THEN FALSE ELSE EXISTS (
+           SELECT 1 FROM public.follows f_out
+           WHERE f_out.follower_id = $1::uuid AND f_out.followee_id = u.id
+       ) END AS is_following,
+       CASE WHEN $1::uuid IS NULL THEN FALSE ELSE EXISTS (
+           SELECT 1 FROM public.follows f_in
+           WHERE f_in.follower_id = u.id AND f_in.followee_id = $1::uuid
+       ) END AS is_followed_by,
+       u.created_at, f.created_at
 FROM public.follows f
 JOIN public.users u ON u.id = f.follower_id
 LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
 LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
-WHERE f.followee_id = $1
+WHERE f.followee_id = $2::uuid
   AND u.deleted_at IS NULL
 ORDER BY f.created_at DESC, f.follower_id DESC
-LIMIT $2;`
-		rows, err = r.db.Query(ctx, query, followeeID, limit)
+LIMIT $3;`
+		rows, err = r.db.Query(ctx, query, viewerArg, followeeID, limit)
 	}
 
 	if err != nil {
@@ -288,6 +314,8 @@ LIMIT $2;`
 			&u.Role,
 			&u.FollowerCount,
 			&u.FollowingCount,
+			&u.IsFollowing,
+			&u.IsFollowedBy,
 			&u.CreatedAt,
 			&edgeTime,
 		); err != nil {
@@ -299,8 +327,14 @@ LIMIT $2;`
 	return users, rows.Err()
 }
 
-// GetFollowing returns users followed by followerID, ordered by edge created_at DESC, followee_id DESC.
-func (r *Repository) GetFollowing(ctx context.Context, followerID string, limit int, cursorTime *time.Time, cursorID string) ([]*UserDetail, error) {
+// GetFollowing returns users followed by followerID, ordered by edge created_at DESC, followee_id DESC,
+// along with is_following and is_followed_by flags relative to currentUserID.
+func (r *Repository) GetFollowing(ctx context.Context, followerID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*UserDetail, error) {
+	var viewerArg any
+	if currentUserID != "" {
+		viewerArg = currentUserID
+	}
+
 	var query string
 	var rows pgx.Rows
 	var err error
@@ -309,31 +343,49 @@ func (r *Repository) GetFollowing(ctx context.Context, followerID string, limit 
 		query = `
 SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
        ca.storage_key, u.birthdate, u.avatar_asset_id,
-       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
+       aa.storage_key, u.role, u.follower_count, u.following_count,
+       CASE WHEN $1::uuid IS NULL THEN FALSE ELSE EXISTS (
+           SELECT 1 FROM public.follows f_out
+           WHERE f_out.follower_id = $1::uuid AND f_out.followee_id = u.id
+       ) END AS is_following,
+       CASE WHEN $1::uuid IS NULL THEN FALSE ELSE EXISTS (
+           SELECT 1 FROM public.follows f_in
+           WHERE f_in.follower_id = u.id AND f_in.followee_id = $1::uuid
+       ) END AS is_followed_by,
+       u.created_at, f.created_at
 FROM public.follows f
 JOIN public.users u ON u.id = f.followee_id
 LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
 LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
-WHERE f.follower_id = $1
+WHERE f.follower_id = $2::uuid
   AND u.deleted_at IS NULL
-  AND (f.created_at, f.followee_id) < ($2, $3::uuid)
+  AND (f.created_at, f.followee_id) < ($3, $4::uuid)
 ORDER BY f.created_at DESC, f.followee_id DESC
-LIMIT $4;`
-		rows, err = r.db.Query(ctx, query, followerID, *cursorTime, cursorID, limit)
+LIMIT $5;`
+		rows, err = r.db.Query(ctx, query, viewerArg, followerID, *cursorTime, cursorID, limit)
 	} else {
 		query = `
 SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
        ca.storage_key, u.birthdate, u.avatar_asset_id,
-       aa.storage_key, u.role, u.follower_count, u.following_count, u.created_at, f.created_at
+       aa.storage_key, u.role, u.follower_count, u.following_count,
+       CASE WHEN $1::uuid IS NULL THEN FALSE ELSE EXISTS (
+           SELECT 1 FROM public.follows f_out
+           WHERE f_out.follower_id = $1::uuid AND f_out.followee_id = u.id
+       ) END AS is_following,
+       CASE WHEN $1::uuid IS NULL THEN FALSE ELSE EXISTS (
+           SELECT 1 FROM public.follows f_in
+           WHERE f_in.follower_id = u.id AND f_in.followee_id = $1::uuid
+       ) END AS is_followed_by,
+       u.created_at, f.created_at
 FROM public.follows f
 JOIN public.users u ON u.id = f.followee_id
 LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
 LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
-WHERE f.follower_id = $1
+WHERE f.follower_id = $2::uuid
   AND u.deleted_at IS NULL
 ORDER BY f.created_at DESC, f.followee_id DESC
-LIMIT $2;`
-		rows, err = r.db.Query(ctx, query, followerID, limit)
+LIMIT $3;`
+		rows, err = r.db.Query(ctx, query, viewerArg, followerID, limit)
 	}
 
 	if err != nil {
@@ -360,6 +412,8 @@ LIMIT $2;`
 			&u.Role,
 			&u.FollowerCount,
 			&u.FollowingCount,
+			&u.IsFollowing,
+			&u.IsFollowedBy,
 			&u.CreatedAt,
 			&edgeTime,
 		); err != nil {
