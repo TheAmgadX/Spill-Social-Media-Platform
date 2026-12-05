@@ -12,6 +12,7 @@ import { Avatar } from './components/Avatar'
 import { Icon } from './components/Icon'
 import { PostCard } from './components/PostCard'
 import { ThemeSelect } from './components/ThemeSelect'
+import { ProfileSwitch } from './components/ProfileHub'
 import { api } from './services/api'
 import { AuthProvider } from './services/auth'
 import { ThemeProvider } from './services/theme'
@@ -139,7 +140,7 @@ function AppFrame() {
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/search" element={<SearchPage />} />
-          <Route path="/u/:username" element={<ProfilePage />} />
+          <Route path="/u/:username" element={<ProfileSwitch fallback={<ProfilePage />} />} />
           <Route path="/p/:postId" element={<PostDetailPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
