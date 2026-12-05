@@ -417,7 +417,10 @@ func TestRepository_UserLifecycle(t *testing.T) {
 
 	// Update user profile
 	newName := "New Name"
-	updated, err := f.repo.UpdateUserProfile(f.ctx, u.ID, &newName, nil, false)
+	updated, err := f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:          u.ID,
+		DisplayName: &newName,
+	})
 	if err != nil || updated.DisplayName != newName {
 		t.Fatalf("UpdateUserProfile failed: %v", err)
 	}
@@ -434,13 +437,19 @@ func TestRepository_UserLifecycle(t *testing.T) {
 	}
 
 	// Update user profile with valid ready avatar
-	updatedAvatar, err := f.repo.UpdateUserProfile(f.ctx, u.ID, nil, &avatarAsset.ID, false)
+	updatedAvatar, err := f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:            u.ID,
+		AvatarAssetID: &avatarAsset.ID,
+	})
 	if err != nil || updatedAvatar.AvatarAssetID == nil || *updatedAvatar.AvatarAssetID != avatarAsset.ID {
 		t.Fatalf("UpdateUserProfile with valid avatar failed: %v", err)
 	}
 
 	// Clear avatar
-	clearedAvatar, err := f.repo.UpdateUserProfile(f.ctx, u.ID, nil, nil, true)
+	clearedAvatar, err := f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:          u.ID,
+		ClearAvatar: true,
+	})
 	if err != nil || clearedAvatar.AvatarAssetID != nil {
 		t.Fatalf("UpdateUserProfile clear avatar failed: %v", err)
 	}
@@ -454,7 +463,10 @@ func TestRepository_UserLifecycle(t *testing.T) {
 	}
 	_, _ = f.repo.CompleteAsset(f.ctx, otherAsset.ID)
 
-	_, err = f.repo.UpdateUserProfile(f.ctx, u.ID, nil, &otherAsset.ID, false)
+	_, err = f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:            u.ID,
+		AvatarAssetID: &otherAsset.ID,
+	})
 	if err == nil || !strings.Contains(err.Error(), "trigger validation error") {
 		t.Fatalf("expected trigger validation error when using another user's asset as avatar, got: %v", err)
 	}
@@ -479,12 +491,12 @@ func TestRepository_FollowLifecycle(t *testing.T) {
 	}
 
 	// Check followers / following
-	followers, err := f.repo.GetFollowers(f.ctx, u2.ID, 10, nil, "")
+	followers, err := f.repo.GetFollowers(f.ctx, u2.ID, u1.ID, 10, nil, "")
 	if err != nil || len(followers) != 1 || followers[0].ID != u1.ID {
 		t.Fatalf("GetFollowers failed: %v", err)
 	}
 
-	following, err := f.repo.GetFollowing(f.ctx, u1.ID, 10, nil, "")
+	following, err := f.repo.GetFollowing(f.ctx, u1.ID, u1.ID, 10, nil, "")
 	if err != nil || len(following) != 1 || following[0].ID != u2.ID {
 		t.Fatalf("GetFollowing failed: %v", err)
 	}
@@ -492,7 +504,7 @@ func TestRepository_FollowLifecycle(t *testing.T) {
 	// Test cursor pagination for followers & following
 	cursorTime := followers[0].CreatedAt
 	cursorID := followers[0].ID
-	pagedFollowers, err := f.repo.GetFollowers(f.ctx, u2.ID, 10, &cursorTime, cursorID)
+	pagedFollowers, err := f.repo.GetFollowers(f.ctx, u2.ID, u1.ID, 10, &cursorTime, cursorID)
 	if err != nil {
 		t.Fatalf("GetFollowers with cursor failed: %v", err)
 	}
@@ -502,7 +514,7 @@ func TestRepository_FollowLifecycle(t *testing.T) {
 
 	fCursorTime := following[0].CreatedAt
 	fCursorID := following[0].ID
-	pagedFollowing, err := f.repo.GetFollowing(f.ctx, u1.ID, 10, &fCursorTime, fCursorID)
+	pagedFollowing, err := f.repo.GetFollowing(f.ctx, u1.ID, u1.ID, 10, &fCursorTime, fCursorID)
 	if err != nil {
 		t.Fatalf("GetFollowing with cursor failed: %v", err)
 	}
@@ -730,7 +742,10 @@ func TestRepository_UserSoftDeleteRestoreAndPermanentPurge(t *testing.T) {
 		t.Fatalf("CreateAsset avatar failed: %v", err)
 	}
 	_, _ = f.repo.CompleteAsset(f.ctx, avatarAsset.ID)
-	if _, err := f.repo.UpdateUserProfile(f.ctx, userA.ID, nil, &avatarAsset.ID, false); err != nil {
+	if _, err := f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:            userA.ID,
+		AvatarAssetID: &avatarAsset.ID,
+	}); err != nil {
 		t.Fatalf("UpdateUserProfile avatar failed: %v", err)
 	}
 
@@ -805,10 +820,10 @@ func TestRepository_UserSoftDeleteRestoreAndPermanentPurge(t *testing.T) {
 	if _, err := f.repo.CreatePost(f.ctx, userA.ID, "Should fail while soft-deleted", nil); err == nil {
 		t.Errorf("expected CreatePost by soft-deleted user to fail")
 	}
-	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, 10, nil, ""); err != nil || len(followersB) != 0 {
+	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, userC.ID, 10, nil, ""); err != nil || len(followersB) != 0 {
 		t.Errorf("expected GetFollowers to exclude soft-deleted userA, got %d (err=%v)", len(followersB), err)
 	}
-	if followingC, err := f.repo.GetFollowing(f.ctx, userC.ID, 10, nil, ""); err != nil || len(followingC) != 0 {
+	if followingC, err := f.repo.GetFollowing(f.ctx, userC.ID, userC.ID, 10, nil, ""); err != nil || len(followingC) != 0 {
 		t.Errorf("expected GetFollowing to exclude soft-deleted userA, got %d (err=%v)", len(followingC), err)
 	}
 	if feedC, err := f.repo.GetFeed(f.ctx, userC.ID, 10, nil, ""); err != nil || len(feedC) != 0 {
@@ -907,7 +922,7 @@ func TestRepository_UserSoftDeleteRestoreAndPermanentPurge(t *testing.T) {
 	if usersSearch, err := f.repo.SearchUsers(f.ctx, userA.Username, 10, 0); err != nil || len(usersSearch) != 1 {
 		t.Errorf("expected SearchUsers to return restored userA, got %+v (err=%v)", usersSearch, err)
 	}
-	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, 10, nil, ""); err != nil || len(followersB) != 1 {
+	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, userC.ID, 10, nil, ""); err != nil || len(followersB) != 1 {
 		t.Errorf("expected GetFollowers to include restored userA, got %d (err=%v)", len(followersB), err)
 	}
 	commentsOnB, err = f.repo.GetCommentsByPostID(f.ctx, postB.ID, 10, nil, "")

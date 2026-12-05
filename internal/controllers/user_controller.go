@@ -67,9 +67,17 @@ func (c *UserController) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var displayName *string
-	var avatarAssetID *string
-	clearAvatar := false
+	var input services.UpdateMeInput
+	input.UserID = userID
+
+	if val, ok := raw["username"]; ok {
+		var uname string
+		if err := json.Unmarshal(val, &uname); err != nil {
+			views.WriteProblem(w, r, http.StatusUnprocessableEntity, "username must be a string.")
+			return
+		}
+		input.Username = &uname
+	}
 
 	if val, ok := raw["displayName"]; ok {
 		var dn string
@@ -77,14 +85,65 @@ func (c *UserController) UpdateMe(w http.ResponseWriter, r *http.Request) {
 			views.WriteProblem(w, r, http.StatusUnprocessableEntity, "displayName must be a string.")
 			return
 		}
-		displayName = &dn
+		input.DisplayName = &dn
 	} else if val, ok := raw["display_name"]; ok {
 		var dn string
 		if err := json.Unmarshal(val, &dn); err != nil {
 			views.WriteProblem(w, r, http.StatusUnprocessableEntity, "display_name must be a string.")
 			return
 		}
-		displayName = &dn
+		input.DisplayName = &dn
+	}
+
+	if bioVal, hasBio := raw["bio"]; hasBio {
+		if string(bioVal) == "null" {
+			input.ClearBio = true
+		} else {
+			var b string
+			if err := json.Unmarshal(bioVal, &b); err != nil {
+				views.WriteProblem(w, r, http.StatusUnprocessableEntity, "bio must be a string or null.")
+				return
+			}
+			input.Bio = &b
+		}
+	}
+
+	coverColorVal, hasCoverColor := raw["coverColor"]
+	if !hasCoverColor {
+		coverColorVal, hasCoverColor = raw["cover_color"]
+	}
+	if hasCoverColor {
+		if string(coverColorVal) == "null" {
+			input.ClearCover = true
+		} else {
+			var cc string
+			if err := json.Unmarshal(coverColorVal, &cc); err != nil {
+				views.WriteProblem(w, r, http.StatusUnprocessableEntity, "coverColor must be a string or null.")
+				return
+			}
+			input.CoverColor = &cc
+		}
+	}
+
+	coverAssetVal, hasCoverAsset := raw["coverAssetId"]
+	if !hasCoverAsset {
+		coverAssetVal, hasCoverAsset = raw["cover_asset_id"]
+	}
+	if hasCoverAsset {
+		if string(coverAssetVal) == "null" {
+			input.ClearCover = true
+		} else {
+			var id string
+			if err := json.Unmarshal(coverAssetVal, &id); err != nil {
+				views.WriteProblem(w, r, http.StatusUnprocessableEntity, "coverAssetId must be a valid UUID string or null.")
+				return
+			}
+			if _, err := uuid.Parse(id); err != nil {
+				views.WriteProblem(w, r, http.StatusUnprocessableEntity, "coverAssetId must be a valid UUID format.")
+				return
+			}
+			input.CoverAssetID = &id
+		}
 	}
 
 	avatarVal, hasAvatar := raw["avatarAssetId"]
@@ -93,7 +152,7 @@ func (c *UserController) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if hasAvatar {
 		if string(avatarVal) == "null" {
-			clearAvatar = true
+			input.ClearAvatar = true
 		} else {
 			var id string
 			if err := json.Unmarshal(avatarVal, &id); err != nil {
@@ -104,11 +163,11 @@ func (c *UserController) UpdateMe(w http.ResponseWriter, r *http.Request) {
 				views.WriteProblem(w, r, http.StatusUnprocessableEntity, "avatarAssetId must be a valid UUID format.")
 				return
 			}
-			avatarAssetID = &id
+			input.AvatarAssetID = &id
 		}
 	}
 
-	res, err := c.userService.UpdateMe(r.Context(), userID, displayName, avatarAssetID, clearAvatar)
+	res, err := c.userService.UpdateMeWithInput(r.Context(), input)
 	if err != nil {
 		handleServiceError(w, r, err)
 		return
@@ -195,10 +254,11 @@ func (c *UserController) GetFollowers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	currentUserID := middleware.GetUserID(r.Context())
 	limit := parseLimit(r, 20, 50)
 	cursor := r.URL.Query().Get("cursor")
 
-	res, err := c.userService.GetFollowers(r.Context(), targetID, limit, cursor)
+	res, err := c.userService.GetFollowers(r.Context(), targetID, currentUserID, limit, cursor)
 	if err != nil {
 		handleServiceError(w, r, err)
 		return
@@ -215,10 +275,11 @@ func (c *UserController) GetFollowing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	currentUserID := middleware.GetUserID(r.Context())
 	limit := parseLimit(r, 20, 50)
 	cursor := r.URL.Query().Get("cursor")
 
-	res, err := c.userService.GetFollowing(r.Context(), targetID, limit, cursor)
+	res, err := c.userService.GetFollowing(r.Context(), targetID, currentUserID, limit, cursor)
 	if err != nil {
 		handleServiceError(w, r, err)
 		return

@@ -15,13 +15,13 @@ import (
 type UserRepository interface {
 	GetUserByUsername(ctx context.Context, username string) (*models.UserDetail, error)
 	GetUserByID(ctx context.Context, id string) (*models.UserDetail, error)
-	UpdateUserProfile(ctx context.Context, id string, displayName *string, avatarAssetID *string, clearAvatar bool) (*models.UserDetail, error)
+	UpdateUserProfile(ctx context.Context, params models.UpdateUserProfileParams) (*models.UserDetail, error)
 	SoftDeleteUser(ctx context.Context, id string) error
 	PurgeDeletedUsers(ctx context.Context, cutoff time.Time, limit int) (*models.PurgeUsersResult, error)
 	Follow(ctx context.Context, followerID, followeeID string) (bool, error)
 	Unfollow(ctx context.Context, followerID, followeeID string) (bool, error)
-	GetFollowers(ctx context.Context, followeeID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
-	GetFollowing(ctx context.Context, followerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
+	GetFollowers(ctx context.Context, followeeID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
+	GetFollowing(ctx context.Context, followerID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
 }
 
 type UserService struct {
@@ -74,10 +74,15 @@ func (s *UserService) GetProfile(ctx context.Context, username string) (*views.P
 		ID:             u.ID,
 		Username:       u.Username,
 		DisplayName:    u.DisplayName,
+		Bio:            u.Bio,
 		AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+		CoverColor:     u.CoverColor,
+		CoverURL:       s.AssetURL(u.CoverStorageKey),
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
+		IsFollowing:    u.IsFollowing,
+		IsFollowedBy:   u.IsFollowedBy,
 		CreatedAt:      u.CreatedAt.Format(time.RFC3339),
 	}
 	return &res, nil
@@ -102,8 +107,11 @@ func (s *UserService) GetMe(ctx context.Context, userID string) (*views.PrivateU
 		Username:       u.Username,
 		Email:          u.Email,
 		DisplayName:    u.DisplayName,
+		Bio:            u.Bio,
 		Birthdate:      u.Birthdate.Format("2006-01-02"),
 		AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+		CoverColor:     u.CoverColor,
+		CoverURL:       s.AssetURL(u.CoverStorageKey),
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -113,15 +121,38 @@ func (s *UserService) GetMe(ctx context.Context, userID string) (*views.PrivateU
 }
 
 func (s *UserService) UpdateMe(ctx context.Context, userID string, displayName *string, avatarAssetID *string, clearAvatar bool) (*views.PrivateUserResponse, error) {
-	cleanUserID, cleanDisplayName, cleanAvatarAssetID, cleanClearAvatar, err := ValidateUpdateMe(userID, displayName, avatarAssetID, clearAvatar)
+	return s.UpdateMeWithInput(ctx, UpdateMeInput{
+		UserID:        userID,
+		DisplayName:   displayName,
+		AvatarAssetID: avatarAssetID,
+		ClearAvatar:   clearAvatar,
+	})
+}
+
+func (s *UserService) UpdateMeWithInput(ctx context.Context, in UpdateMeInput) (*views.PrivateUserResponse, error) {
+	clean, err := ValidateUpdateMeInput(in)
 	if err != nil {
 		return nil, err
 	}
 
-	u, err := s.repo.UpdateUserProfile(ctx, cleanUserID, cleanDisplayName, cleanAvatarAssetID, cleanClearAvatar)
+	u, err := s.repo.UpdateUserProfile(ctx, models.UpdateUserProfileParams{
+		ID:            clean.UserID,
+		Username:      clean.Username,
+		DisplayName:   clean.DisplayName,
+		Bio:           clean.Bio,
+		ClearBio:      clean.ClearBio,
+		CoverColor:    clean.CoverColor,
+		CoverAssetID:  clean.CoverAssetID,
+		ClearCover:    clean.ClearCover,
+		AvatarAssetID: clean.AvatarAssetID,
+		ClearAvatar:   clean.ClearAvatar,
+	})
 	if err != nil {
 		if errors.Is(err, models.ErrNotFound) {
 			return nil, ErrNotFound
+		}
+		if errors.Is(err, models.ErrUsernameTaken) {
+			return nil, fmt.Errorf("%w: %s", ErrConflict, err.Error())
 		}
 		return nil, fmt.Errorf("%w: %s", ErrValidation, err.Error())
 	}
@@ -135,8 +166,11 @@ func (s *UserService) UpdateMe(ctx context.Context, userID string, displayName *
 		Username:       u.Username,
 		Email:          u.Email,
 		DisplayName:    u.DisplayName,
+		Bio:            u.Bio,
 		Birthdate:      u.Birthdate.Format("2006-01-02"),
 		AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+		CoverColor:     u.CoverColor,
+		CoverURL:       s.AssetURL(u.CoverStorageKey),
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -189,7 +223,7 @@ func (s *UserService) UnfollowUser(ctx context.Context, currentUserID, targetUse
 	return false, nil
 }
 
-func (s *UserService) GetFollowers(ctx context.Context, targetUserID string, limit int, cursorStr string) (*views.UserListResponse, error) {
+func (s *UserService) GetFollowers(ctx context.Context, targetUserID, currentUserID string, limit int, cursorStr string) (*views.UserListResponse, error) {
 	cleanTargetID, cleanLimit, cursorTime, cursorID, err := ValidateGetFollowers(targetUserID, limit, cursorStr)
 	if err != nil {
 		return nil, err
@@ -204,7 +238,7 @@ func (s *UserService) GetFollowers(ctx context.Context, targetUserID string, lim
 	}
 
 	// Fetch limit + 1 to detect hasMore
-	users, err := s.repo.GetFollowers(ctx, cleanTargetID, cleanLimit+1, cursorTime, cursorID)
+	users, err := s.repo.GetFollowers(ctx, cleanTargetID, currentUserID, cleanLimit+1, cursorTime, cursorID)
 	if err != nil {
 		return nil, err
 	}
@@ -220,10 +254,15 @@ func (s *UserService) GetFollowers(ctx context.Context, targetUserID string, lim
 			ID:             u.ID,
 			Username:       u.Username,
 			DisplayName:    u.DisplayName,
+			Bio:            u.Bio,
 			AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+			CoverColor:     u.CoverColor,
+			CoverURL:       s.AssetURL(u.CoverStorageKey),
 			Role:           u.Role,
 			FollowerCount:  u.FollowerCount,
 			FollowingCount: u.FollowingCount,
+			IsFollowing:    u.IsFollowing,
+			IsFollowedBy:   u.IsFollowedBy,
 			CreatedAt:      u.CreatedAt.Format(time.RFC3339),
 		})
 	}
@@ -247,7 +286,7 @@ func (s *UserService) GetFollowers(ctx context.Context, targetUserID string, lim
 	}, nil
 }
 
-func (s *UserService) GetFollowing(ctx context.Context, targetUserID string, limit int, cursorStr string) (*views.UserListResponse, error) {
+func (s *UserService) GetFollowing(ctx context.Context, targetUserID, currentUserID string, limit int, cursorStr string) (*views.UserListResponse, error) {
 	cleanTargetID, cleanLimit, cursorTime, cursorID, err := ValidateGetFollowing(targetUserID, limit, cursorStr)
 	if err != nil {
 		return nil, err
@@ -261,7 +300,7 @@ func (s *UserService) GetFollowing(ctx context.Context, targetUserID string, lim
 		return nil, err
 	}
 
-	users, err := s.repo.GetFollowing(ctx, cleanTargetID, cleanLimit+1, cursorTime, cursorID)
+	users, err := s.repo.GetFollowing(ctx, cleanTargetID, currentUserID, cleanLimit+1, cursorTime, cursorID)
 	if err != nil {
 		return nil, err
 	}
@@ -277,10 +316,15 @@ func (s *UserService) GetFollowing(ctx context.Context, targetUserID string, lim
 			ID:             u.ID,
 			Username:       u.Username,
 			DisplayName:    u.DisplayName,
+			Bio:            u.Bio,
 			AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+			CoverColor:     u.CoverColor,
+			CoverURL:       s.AssetURL(u.CoverStorageKey),
 			Role:           u.Role,
 			FollowerCount:  u.FollowerCount,
 			FollowingCount: u.FollowingCount,
+			IsFollowing:    u.IsFollowing,
+			IsFollowedBy:   u.IsFollowedBy,
 			CreatedAt:      u.CreatedAt.Format(time.RFC3339),
 		})
 	}

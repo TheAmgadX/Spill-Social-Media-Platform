@@ -15,6 +15,12 @@ type PostRepository interface {
 	GetUserByID(ctx context.Context, id string) (*models.UserDetail, error)
 	CreatePost(ctx context.Context, authorID, body string, assetIDs []string) (*models.PostDetail, error)
 	GetPostByID(ctx context.Context, id string, currentUserID *string) (*models.PostDetail, error)
+	GetDeletedPostByID(ctx context.Context, id string) (*models.PostDetail, error)
+	RestorePost(ctx context.Context, id string, currentUserID *string) (*models.PostDetail, error)
+	GetDeletedPostsByUser(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.PostDetail, error)
+	HidePost(ctx context.Context, userID, postID string) error
+	UnhidePost(ctx context.Context, userID, postID string) error
+	GetHiddenPosts(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorPostID string) ([]*models.PostDetail, []time.Time, error)
 	UpdatePost(ctx context.Context, id, body string) (*models.Post, error)
 	SoftDeletePost(ctx context.Context, id string) error
 	GetFeed(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.PostDetail, error)
@@ -193,6 +199,149 @@ func (s *PostService) DeletePost(ctx context.Context, id, currentUserID, userRol
 	return nil
 }
 
+func (s *PostService) GetDeletedPosts(ctx context.Context, currentUserID string, limit int, cursorStr string) (*views.PostListResponse, error) {
+	cleanUserID, cleanLimit, cursorTime, cursorID, err := ValidateGetFeed(currentUserID, limit, cursorStr)
+	if err != nil {
+		return nil, err
+	}
+
+	posts, err := s.repo.GetDeletedPostsByUser(ctx, cleanUserID, cleanLimit+1, cursorTime, cursorID)
+	if err != nil {
+		return nil, err
+	}
+
+	hasMore := len(posts) > cleanLimit
+	if hasMore {
+		posts = posts[:cleanLimit]
+	}
+
+	data := make([]views.PostResponse, 0, len(posts))
+	for _, p := range posts {
+		data = append(data, s.ToPostResponse(p))
+	}
+
+	var nextCursor *string
+	if hasMore && len(posts) > 0 {
+		last := posts[len(posts)-1]
+		c := views.EncodeCursor(last.CreatedAt, last.ID)
+		nextCursor = &c
+	}
+
+	return &views.PostListResponse{
+		Data: data,
+		Pagination: views.PaginationMeta{
+			NextCursor: nextCursor,
+			Limit:      cleanLimit,
+			HasMore:    hasMore,
+		},
+	}, nil
+}
+
+func (s *PostService) RestorePost(ctx context.Context, id, currentUserID, userRole string) (*views.PostResponse, error) {
+	cleanID, cleanUserID, cleanRole, err := ValidateDeletePost(id, currentUserID, userRole)
+	if err != nil {
+		return nil, err
+	}
+
+	existing, err := s.repo.GetDeletedPostByID(ctx, cleanID)
+	if err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+
+	if existing.AuthorID != cleanUserID && cleanRole != "admin" {
+		return nil, ErrForbidden
+	}
+
+	restored, err := s.repo.RestorePost(ctx, cleanID, &cleanUserID)
+	if err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+
+	runIndexHook(s.indexer, "restore post "+cleanID, func(idxCtx context.Context) error {
+		return s.indexer.IndexPost(idxCtx, restored.ID, restored.Body)
+	})
+
+	res := s.ToPostResponse(restored)
+	return &res, nil
+}
+
+func (s *PostService) HidePost(ctx context.Context, currentUserID, postID string) error {
+	cleanUserID, cleanPostID, err := ValidateLikePost(currentUserID, postID)
+	if err != nil {
+		return err
+	}
+
+	if _, err := s.repo.GetPostByID(ctx, cleanPostID, nil); err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	return s.repo.HidePost(ctx, cleanUserID, cleanPostID)
+}
+
+func (s *PostService) UnhidePost(ctx context.Context, currentUserID, postID string) error {
+	cleanUserID, cleanPostID, err := ValidateUnlikePost(currentUserID, postID)
+	if err != nil {
+		return err
+	}
+
+	if _, err := s.repo.GetPostByID(ctx, cleanPostID, nil); err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	return s.repo.UnhidePost(ctx, cleanUserID, cleanPostID)
+}
+
+func (s *PostService) GetHiddenPosts(ctx context.Context, currentUserID string, limit int, cursorStr string) (*views.PostListResponse, error) {
+	cleanUserID, cleanLimit, cursorTime, cursorPostID, err := ValidateGetFeed(currentUserID, limit, cursorStr)
+	if err != nil {
+		return nil, err
+	}
+
+	posts, hiddenTimes, err := s.repo.GetHiddenPosts(ctx, cleanUserID, cleanLimit+1, cursorTime, cursorPostID)
+	if err != nil {
+		return nil, err
+	}
+
+	hasMore := len(posts) > cleanLimit
+	if hasMore {
+		posts = posts[:cleanLimit]
+		hiddenTimes = hiddenTimes[:cleanLimit]
+	}
+
+	data := make([]views.PostResponse, 0, len(posts))
+	for _, p := range posts {
+		data = append(data, s.ToPostResponse(p))
+	}
+
+	var nextCursor *string
+	if hasMore && len(posts) > 0 {
+		lastIdx := len(posts) - 1
+		c := views.EncodeCursor(hiddenTimes[lastIdx], posts[lastIdx].ID)
+		nextCursor = &c
+	}
+
+	return &views.PostListResponse{
+		Data: data,
+		Pagination: views.PaginationMeta{
+			NextCursor: nextCursor,
+			Limit:      cleanLimit,
+			HasMore:    hasMore,
+		},
+	}, nil
+}
+
 func (s *PostService) GetFeed(ctx context.Context, currentUserID string, limit int, cursorStr string) (*views.PostListResponse, error) {
 	cleanUserID, cleanLimit, cursorTime, cursorID, err := ValidateGetFeed(currentUserID, limit, cursorStr)
 	if err != nil {
@@ -209,7 +358,7 @@ func (s *PostService) GetFeed(ctx context.Context, currentUserID string, limit i
 		posts = posts[:cleanLimit]
 	}
 
-	var data []views.PostResponse
+	data := make([]views.PostResponse, 0, len(posts))
 	for _, p := range posts {
 		data = append(data, s.ToPostResponse(p))
 	}
@@ -255,7 +404,7 @@ func (s *PostService) GetUserPosts(ctx context.Context, targetUserID string, cur
 		posts = posts[:cleanLimit]
 	}
 
-	var data []views.PostResponse
+	data := make([]views.PostResponse, 0, len(posts))
 	for _, p := range posts {
 		data = append(data, s.ToPostResponse(p))
 	}

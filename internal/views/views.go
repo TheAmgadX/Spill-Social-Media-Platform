@@ -81,10 +81,15 @@ type PublicUserResponse struct {
 	ID             string  `json:"id"`
 	Username       string  `json:"username"`
 	DisplayName    string  `json:"displayName"`
+	Bio            *string `json:"bio"`
 	AvatarURL      *string `json:"avatarUrl"`
+	CoverColor     *string `json:"coverColor"`
+	CoverURL       *string `json:"coverUrl"`
 	Role           string  `json:"role"`
 	FollowerCount  int     `json:"followerCount"`
 	FollowingCount int     `json:"followingCount"`
+	IsFollowing    bool    `json:"is_following"`
+	IsFollowedBy   bool    `json:"is_followed_by"`
 	CreatedAt      string  `json:"createdAt"`
 }
 
@@ -95,8 +100,11 @@ type PrivateUserResponse struct {
 	Username       string  `json:"username"`
 	Email          string  `json:"email"`
 	DisplayName    string  `json:"displayName"`
+	Bio            *string `json:"bio"`
 	Birthdate      string  `json:"birthdate"`
 	AvatarURL      *string `json:"avatarUrl"`
+	CoverColor     *string `json:"coverColor"`
+	CoverURL       *string `json:"coverUrl"`
 	Role           string  `json:"role"`
 	FollowerCount  int     `json:"followerCount"`
 	FollowingCount int     `json:"followingCount"`
@@ -115,7 +123,10 @@ func ToPublicUser(u *models.User, avatarURLFn func(assetID string) string) Publi
 		ID:             u.ID,
 		Username:       u.Username,
 		DisplayName:    u.DisplayName,
+		Bio:            nil,
 		AvatarURL:      avatarURL,
+		CoverColor:     nil,
+		CoverURL:       nil,
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -135,8 +146,11 @@ func ToPrivateUser(u *models.User, avatarURLFn func(assetID string) string) Priv
 		Username:       u.Username,
 		Email:          u.Email,
 		DisplayName:    u.DisplayName,
+		Bio:            nil,
 		Birthdate:      u.Birthdate.Format("2006-01-02"),
 		AvatarURL:      avatarURL,
+		CoverColor:     nil,
+		CoverURL:       nil,
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
