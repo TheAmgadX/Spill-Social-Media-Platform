@@ -17,6 +17,7 @@ type RouterConfig struct {
 	CommentController     *controllers.CommentController
 	AssetController       *controllers.AssetController
 	SearchController      *controllers.SearchController
+	Phase3Controller      *controllers.Phase3Controller
 	JWTSecret             []byte
 }
 
@@ -65,6 +66,11 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 			r.HandleFunc(prefix+"/auth/logout", cfg.AuthController.Logout).Methods(http.MethodPost)
 		}
 
+		// Feedback (OptionalAuth so authenticated users attach userId, guests still allowed)
+		if cfg.Phase3Controller != nil {
+			r.Handle(prefix+"/feedback", optionalAuth(http.HandlerFunc(cfg.Phase3Controller.CreateFeedback))).Methods(http.MethodPost)
+		}
+
 		// Search (with OptionalAuth)
 		if cfg.SearchController != nil {
 			r.Handle(prefix+"/search", optionalAuth(http.HandlerFunc(cfg.SearchController.Search))).Methods(http.MethodGet)
@@ -100,6 +106,15 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 			handleProtected("/me", cfg.UserController.DeleteMe, http.MethodDelete)
 			handleProtected("/users/{id}/follow", cfg.UserController.Follow, http.MethodPut)
 			handleProtected("/users/{id}/follow", cfg.UserController.Unfollow, http.MethodDelete)
+		}
+
+		// Blocks & History
+		if cfg.Phase3Controller != nil {
+			handleProtected("/users/{id}/block", cfg.Phase3Controller.BlockUser, http.MethodPut)
+			handleProtected("/users/{id}/block", cfg.Phase3Controller.UnblockUser, http.MethodDelete)
+			handleProtected("/me/blocks", cfg.Phase3Controller.GetBlockedUsers, http.MethodGet)
+			handleProtected("/me/history", cfg.Phase3Controller.GetHistory, http.MethodGet)
+			handleProtected("/me/history", cfg.Phase3Controller.ClearHistory, http.MethodDelete)
 		}
 
 		// Posts & Feed

@@ -65,6 +65,7 @@ func main() {
 	postService := services.NewPostService(repo, cfg.StoragePublicBaseURL)
 	commentService := services.NewCommentService(repo, cfg.StoragePublicBaseURL)
 	assetService := services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL)
+	phase3Service := services.NewPhase3Service(repo, cfg.StoragePublicBaseURL)
 
 	var searchService *services.SearchService
 	if cfg.ElasticsearchURL != "" {
@@ -92,6 +93,7 @@ func main() {
 	commentController := controllers.NewCommentController(commentService)
 	assetController := controllers.NewAssetController(assetService)
 	searchController := controllers.NewSearchController(searchService)
+	phase3Controller := controllers.NewPhase3Controller(phase3Service)
 
 	r := routes.SetupRouter(routes.RouterConfig{
 		AuthController:        authController,
@@ -101,6 +103,7 @@ func main() {
 		CommentController:     commentController,
 		AssetController:       assetController,
 		SearchController:      searchController,
+		Phase3Controller:      phase3Controller,
 		JWTSecret:             cfg.JWTSecret,
 	})
 
