@@ -13,21 +13,21 @@ import (
 
 type callCountingPostRepo struct {
 	*FakePostRepo
-	createCalls           int
-	getByIDCalls          int
-	getDeletedByIDCalls   int
-	restoreCalls          int
-	getDeletedPostsCalls  int
-	hideCalls             int
-	unhideCalls           int
-	getHiddenPostsCalls   int
-	updateCalls           int
-	deleteCalls           int
-	getFeedCalls          int
-	getUserPostsCalls     int
-	likeCalls             int
-	unlikeCalls           int
-	shareCalls            int
+	createCalls          int
+	getByIDCalls         int
+	getDeletedByIDCalls  int
+	restoreCalls         int
+	getDeletedPostsCalls int
+	hideCalls            int
+	unhideCalls          int
+	getHiddenPostsCalls  int
+	updateCalls          int
+	deleteCalls          int
+	getFeedCalls         int
+	getUserPostsCalls    int
+	likeCalls            int
+	unlikeCalls          int
+	shareCalls           int
 }
 
 func newCallCountingPostRepo() *callCountingPostRepo {

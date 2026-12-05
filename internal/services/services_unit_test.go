@@ -456,7 +456,7 @@ type FakePostRepo struct {
 	mu     sync.Mutex
 	posts  map[string]*models.PostDetail
 	users  map[string]*models.UserDetail
-	likes  map[string]map[string]bool    // postID -> userID -> true
+	likes  map[string]map[string]bool // postID -> userID -> true
 	shares map[string]*models.Share
 	hidden map[string]map[string]time.Time // userID -> postID -> hiddenAt
 }
