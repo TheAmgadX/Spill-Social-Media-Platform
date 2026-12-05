@@ -24,7 +24,17 @@ import (
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/routes"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/services"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/storage"
+	"github.com/gorilla/mux"
 )
+
+type appServices struct {
+	auth    *services.AuthService
+	user    *services.UserService
+	post    *services.PostService
+	comment *services.CommentService
+	asset   *services.AssetService
+	search  *services.SearchService
+}
 
 func main() {
 	startTime := time.Now()
@@ -34,12 +44,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Configuration error: %v", err)
 	}
-
-	if cfg.AppEnv == "production" {
-		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	} else {
-		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
-	}
+	configureLogger(cfg.AppEnv)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -56,51 +61,90 @@ func main() {
 	}
 	log.Printf("[Mailer] Initialized (%s)", cfg.Mailer)
 
-	storageClient := storage.NewClient(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
+	storageClient, localStorage := initStorage(cfg)
 	repo := models.NewRepository(appPool.Pool)
+	svcs := buildServices(ctx, cfg, repo, emailMailer, storageClient)
+	router := buildRouter(cfg, svcs, localStorage, appPool, startTime)
 
-	authService := services.NewAuthService(repo, emailMailer, cfg)
-	userService := services.NewUserService(repo, cfg.StoragePublicBaseURL)
-	userService.SetStorageClient(storageClient)
-	postService := services.NewPostService(repo, cfg.StoragePublicBaseURL)
-	commentService := services.NewCommentService(repo, cfg.StoragePublicBaseURL)
-	assetService := services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL)
+	serveWithGracefulShutdown(cfg.HTTPPort, router)
+}
 
-	var searchService *services.SearchService
-	if cfg.ElasticsearchURL != "" {
-		esClient := elasticsearch.NewClient(cfg.ElasticsearchURL, cfg.ElasticsearchAPIKey, cfg.ElasticsearchIndexPrefix, cfg.ElasticsearchRefreshOnWrite)
-		authService.SetIndexer(esClient)
-		userService.SetIndexer(esClient)
-		postService.SetIndexer(esClient)
-		commentService.SetIndexer(esClient)
-		searchService = services.NewSearchServiceWithEngine(repo, cfg.StoragePublicBaseURL, esClient)
+func configureLogger(appEnv string) {
+	if appEnv == "production" {
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+		return
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
+}
 
-		go backfillElasticsearch(ctx, repo, esClient)
-		log.Printf("[Elasticsearch] Enabled (%s, prefix=%s)", cfg.ElasticsearchURL, cfg.ElasticsearchIndexPrefix)
-	} else {
-		searchService = services.NewSearchService(repo, cfg.StoragePublicBaseURL)
+func initStorage(cfg *config.Config) (storage.StorageClient, *storage.LocalClient) {
+	if cfg.StorageProvider == "supabase" {
+		client := storage.NewClient(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
+		log.Printf("[Storage] Initialized Supabase Storage (%s, bucket=%s)", cfg.SupabaseURL, cfg.StorageBucket)
+		return client, nil
+	}
+	local := storage.NewLocalClient(cfg.StorageLocalDir, cfg.StorageUploadBaseURL, cfg.JWTSecret)
+	log.Printf("[Storage] Initialized local storage (dir=%s, bucket=%s, publicBaseURL=%s)", cfg.StorageLocalDir, cfg.StorageBucket, cfg.StoragePublicBaseURL)
+	return local, local
+}
+
+func buildServices(
+	ctx context.Context,
+	cfg *config.Config,
+	repo *models.Repository,
+	emailMailer mailer.Mailer,
+	storageClient storage.StorageClient,
+) appServices {
+	userSvc := services.NewUserService(repo, cfg.StoragePublicBaseURL)
+	userSvc.SetStorageClient(storageClient)
+
+	svcs := appServices{
+		auth:    services.NewAuthService(repo, emailMailer, cfg),
+		user:    userSvc,
+		post:    services.NewPostService(repo, cfg.StoragePublicBaseURL),
+		comment: services.NewCommentService(repo, cfg.StoragePublicBaseURL),
+		asset:   services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL),
+	}
+	svcs.search = initSearch(ctx, cfg, repo, &svcs)
+
+	svcs.asset.StartCleanupJob(ctx, 5*time.Minute)
+	svcs.user.StartCleanupJob(ctx, cfg.UserCleanupInterval, cfg.UserRetentionPeriod)
+	return svcs
+}
+
+func initSearch(ctx context.Context, cfg *config.Config, repo *models.Repository, svcs *appServices) *services.SearchService {
+	if cfg.ElasticsearchURL == "" {
 		log.Println("[Search] ELASTICSEARCH_URL not set; using PostgreSQL full-text search")
+		return services.NewSearchService(repo, cfg.StoragePublicBaseURL)
 	}
 
-	assetService.StartCleanupJob(ctx, 5*time.Minute)
-	userService.StartCleanupJob(ctx, cfg.UserCleanupInterval, cfg.UserRetentionPeriod)
+	esClient := elasticsearch.NewClient(cfg.ElasticsearchURL, cfg.ElasticsearchAPIKey, cfg.ElasticsearchIndexPrefix, cfg.ElasticsearchRefreshOnWrite)
+	svcs.auth.SetIndexer(esClient)
+	svcs.user.SetIndexer(esClient)
+	svcs.post.SetIndexer(esClient)
+	svcs.comment.SetIndexer(esClient)
 
-	authController := controllers.NewAuthController(authService, cfg.JWTSecret)
-	userController := controllers.NewUserController(userService)
-	postController := controllers.NewPostController(postService)
-	interactionController := controllers.NewInteractionController(postService)
-	commentController := controllers.NewCommentController(commentService)
-	assetController := controllers.NewAssetController(assetService)
-	searchController := controllers.NewSearchController(searchService)
+	go backfillElasticsearch(ctx, repo, esClient)
+	log.Printf("[Elasticsearch] Enabled (%s, prefix=%s)", cfg.ElasticsearchURL, cfg.ElasticsearchIndexPrefix)
+	return services.NewSearchServiceWithEngine(repo, cfg.StoragePublicBaseURL, esClient)
+}
 
+func buildRouter(
+	cfg *config.Config,
+	svcs appServices,
+	localStorage *storage.LocalClient,
+	appPool *db.Pool,
+	startTime time.Time,
+) *mux.Router {
 	r := routes.SetupRouter(routes.RouterConfig{
-		AuthController:        authController,
-		UserController:        userController,
-		PostController:        postController,
-		InteractionController: interactionController,
-		CommentController:     commentController,
-		AssetController:       assetController,
-		SearchController:      searchController,
+		AuthController:        controllers.NewAuthController(svcs.auth, cfg.JWTSecret),
+		UserController:        controllers.NewUserController(svcs.user),
+		PostController:        controllers.NewPostController(svcs.post),
+		InteractionController: controllers.NewInteractionController(svcs.post),
+		CommentController:     controllers.NewCommentController(svcs.comment),
+		AssetController:       controllers.NewAssetController(svcs.asset),
+		SearchController:      controllers.NewSearchController(svcs.search),
+		LocalStorage:          localStorage,
 		JWTSecret:             cfg.JWTSecret,
 	})
 
@@ -110,17 +154,30 @@ func main() {
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(60 * time.Second))
 
-	r.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	registerSystemRoutes(r, cfg.AppEnv, appPool, startTime)
+	return r
+}
+
+func registerSystemRoutes(r *mux.Router, appEnv string, appPool *db.Pool, startTime time.Time) {
+	r.HandleFunc("/", handleRoot(appEnv, appPool)).Methods(http.MethodGet)
+	r.HandleFunc("/health", handleHealth(appPool)).Methods(http.MethodGet)
+	r.HandleFunc("/metrics", handleMetrics(appPool, startTime)).Methods(http.MethodGet)
+}
+
+func handleRoot(appEnv string, appPool *db.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"app":     "Spill Social Media Platform API",
 			"status":  "ok",
-			"env":     cfg.AppEnv,
+			"env":     appEnv,
 			"db_user": appPool.CurrentUser,
 		})
-	}).Methods(http.MethodGet)
+	}
+}
 
-	r.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+func handleHealth(appPool *db.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		pingCtx, pingCancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer pingCancel()
 
@@ -130,14 +187,16 @@ func main() {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status":         "healthy",
 			"current_user":   appPool.CurrentUser,
 			"server_version": appPool.ServerVersion,
 		})
-	}).Methods(http.MethodGet)
+	}
+}
 
-	r.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+func handleMetrics(appPool *db.Pool, startTime time.Time) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		var mem runtime.MemStats
 		runtime.ReadMemStats(&mem)
 		stat := appPool.Stat()
@@ -172,11 +231,13 @@ func main() {
 			stat.IdleConns(),
 			stat.AcquiredConns(),
 		)
-	}).Methods(http.MethodGet)
+	}
+}
 
+func serveWithGracefulShutdown(port string, handler http.Handler) {
 	server := &http.Server{
-		Addr:         ":" + cfg.HTTPPort,
-		Handler:      r,
+		Addr:         ":" + port,
+		Handler:      handler,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 75 * time.Second,
 		IdleTimeout:  60 * time.Second,
@@ -184,7 +245,7 @@ func main() {
 
 	serverErrors := make(chan error, 1)
 	go func() {
-		log.Printf("HTTP server listening on port %s", cfg.HTTPPort)
+		log.Printf("HTTP server listening on port %s", port)
 		serverErrors <- server.ListenAndServe()
 	}()
 

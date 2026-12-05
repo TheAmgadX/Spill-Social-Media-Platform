@@ -12,7 +12,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /spill-api ./cmd/main.
 FROM alpine:3.20
 
 RUN apk add --no-cache ca-certificates wget \
-    && adduser -D -u 10001 appuser
+    && adduser -D -u 10001 appuser \
+    && mkdir -p /app/uploads \
+    && chown -R appuser:appuser /app/uploads
 
 WORKDIR /app
 COPY --from=builder /spill-api /app/spill-api

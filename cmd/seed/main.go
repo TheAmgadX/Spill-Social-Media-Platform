@@ -1,15 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/TheAmgadX/Spill-Social-Media-Platform/assets"
+	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/storage"
 	"github.com/jackc/pgx/v5"
 	"github.com/joho/godotenv"
 )
@@ -100,6 +106,12 @@ RESTART IDENTITY CASCADE;
 	}
 	log.Printf("Seed transaction committed in %s", time.Since(start).Round(time.Millisecond))
 
+	seededFiles, err := syncSeedImagesToStorage(ctx, conn)
+	if err != nil {
+		log.Fatalf("failed to sync seeded images to storage: %v", err)
+	}
+	log.Printf("Seeded shared image (%d bytes) across %d asset object(s)", len(assets.DefaultSeedImage), seededFiles)
+
 	var usersCount, assetsCount, postsCount, postAssetsCount, commentsCount, likesCount, sharesCount, followsCount, loginCodesCount, refreshTokensCount int
 	err = conn.QueryRow(ctx, `
 SELECT
@@ -129,4 +141,83 @@ SELECT
 		loginCodesCount, refreshTokensCount,
 	)
 	fmt.Printf("Seed completed successfully for %d users.\n", *usersTarget)
+}
+
+func syncSeedImagesToStorage(ctx context.Context, conn *pgx.Conn) (int, error) {
+	seedSHA := assets.DefaultSeedImageSHA256()
+	rows, err := conn.Query(ctx, `SELECT storage_bucket, storage_key FROM public.assets WHERE sha256 = $1;`, seedSHA)
+	if err != nil {
+		return 0, fmt.Errorf("failed to query seeded assets: %w", err)
+	}
+	defer rows.Close()
+
+	type assetRef struct {
+		bucket string
+		key    string
+	}
+	var refs []assetRef
+	for rows.Next() {
+		var r assetRef
+		if err := rows.Scan(&r.bucket, &r.key); err != nil {
+			return 0, fmt.Errorf("failed to scan seeded asset: %w", err)
+		}
+		refs = append(refs, r)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	provider := strings.ToLower(strings.TrimSpace(os.Getenv("STORAGE_PROVIDER")))
+	supabaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("SUPABASE_URL")), "/")
+	serviceKey := strings.TrimSpace(os.Getenv("SUPABASE_SERVICE_ROLE_KEY"))
+	if provider == "" && supabaseURL != "" && serviceKey != "" {
+		provider = "supabase"
+	}
+
+	if provider == "supabase" {
+		client := &http.Client{Timeout: 15 * time.Second}
+		for _, ref := range refs {
+			endpoint := fmt.Sprintf("%s/storage/v1/object/%s/%s", supabaseURL, ref.bucket, ref.key)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(assets.DefaultSeedImage))
+			if err != nil {
+				return 0, err
+			}
+			req.Header.Set("Authorization", "Bearer "+serviceKey)
+			req.Header.Set("apikey", serviceKey)
+			req.Header.Set("Content-Type", "image/png")
+			req.Header.Set("x-upsert", "true")
+
+			resp, err := client.Do(req)
+			if err != nil {
+				return 0, fmt.Errorf("supabase upload failed for %s: %w", ref.key, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+				return 0, fmt.Errorf("supabase upload %s returned %d: %s", ref.key, resp.StatusCode, string(body))
+			}
+		}
+		return len(refs), nil
+	}
+
+	localDir := strings.TrimSpace(os.Getenv("STORAGE_LOCAL_DIR"))
+	if localDir == "" {
+		localDir = "./uploads"
+	}
+	localClient := storage.NewLocalClient(localDir, "", nil)
+	expectedSize := int64(len(assets.DefaultSeedImage))
+
+	written := 0
+	for _, ref := range refs {
+		targetPath := filepath.Join(localDir, ref.bucket, filepath.FromSlash(ref.key))
+		if info, err := os.Stat(targetPath); err == nil && !info.IsDir() && info.Size() == expectedSize {
+			written++
+			continue
+		}
+		if err := localClient.PutObject(ref.bucket, ref.key, assets.DefaultSeedImage); err != nil {
+			return written, err
+		}
+		written++
+	}
+	return written, nil
 }

@@ -796,6 +796,7 @@ func (f *FakeSearchRepo) GetCommentsByIDs(ctx context.Context, ids []string) ([]
 type MockStorageClient struct {
 	mu      sync.Mutex
 	objects map[string]int64
+	signErr error
 }
 
 func newMockStorageClient() *MockStorageClient {
@@ -803,6 +804,9 @@ func newMockStorageClient() *MockStorageClient {
 }
 
 func (m *MockStorageClient) CreateSignedUploadURL(ctx context.Context, bucket, objectKey string) (string, error) {
+	if m.signErr != nil {
+		return "", m.signErr
+	}
 	return "https://storage.local/upload/" + bucket + "/" + objectKey, nil
 }
 
@@ -1689,6 +1693,32 @@ func TestAssetService_FullSuite(t *testing.T) {
 	count, err := svc.CleanupExpiredAssets(ctx)
 	if err != nil || count == 0 {
 		t.Fatalf("failed CleanupExpiredAssets: %v (count=%d)", err, count)
+	}
+
+	// Sign URL failure rolls back pending asset row and trailing slashes are normalized
+	failStore := newMockStorageClient()
+	failStore.signErr = errors.New("storage unreachable")
+	failSvc := services.NewAssetService(repo, failStore, "media", "https://storage.local///")
+	if _, _, err := failSvc.CreateAsset(ctx, userID, "avatar", "image/png", 1024); err == nil {
+		t.Fatal("expected error when CreateSignedUploadURL fails")
+	}
+	if len(repo.assets) != 2 {
+		t.Errorf("expected failed CreateAsset to clean up pending row, got %d assets", len(repo.assets))
+	}
+	normSvc := services.NewAssetService(repo, store, "media", "https://storage.local///")
+	normID, _, err := normSvc.CreateAsset(ctx, userID, "avatar", "image/png", 2048)
+	if err != nil {
+		t.Fatalf("normSvc.CreateAsset failed: %v", err)
+	}
+	normAsset, _ := repo.GetAssetByID(ctx, normID)
+	store.objects[normAsset.StorageKey] = 2048
+	normURL, err := normSvc.CompleteAsset(ctx, normID, userID, "user")
+	if err != nil {
+		t.Fatalf("normSvc.CompleteAsset failed: %v", err)
+	}
+	expectedPrefix := "https://storage.local/u/"
+	if !strings.HasPrefix(normURL, expectedPrefix) {
+		t.Errorf("expected normalized URL starting with %q, got %q", expectedPrefix, normURL)
 	}
 }
 

@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -14,6 +16,9 @@ type Config struct {
 	HTTPPort               string
 	DatabaseURL            string
 	MigrationDatabaseURL   string
+	StorageProvider        string
+	StorageLocalDir        string
+	StorageUploadBaseURL   string
 	StorageBucket          string
 	StoragePublicBaseURL   string
 	SupabaseURL            string
@@ -119,12 +124,43 @@ func Load() (*Config, error) {
 		storageBucket = "media"
 	}
 
-	supabaseURL := os.Getenv("SUPABASE_URL")
-	supabaseServiceRoleKey := os.Getenv("SUPABASE_SERVICE_ROLE_KEY")
+	supabaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("SUPABASE_URL")), "/")
+	supabaseServiceRoleKey := strings.TrimSpace(os.Getenv("SUPABASE_SERVICE_ROLE_KEY"))
 
-	storagePublicBaseURL := os.Getenv("STORAGE_PUBLIC_BASE_URL")
-	if storagePublicBaseURL == "" && supabaseURL != "" {
-		storagePublicBaseURL = fmt.Sprintf("%s/storage/v1/object/public/%s", supabaseURL, storageBucket)
+	storageProvider := strings.ToLower(strings.TrimSpace(os.Getenv("STORAGE_PROVIDER")))
+	switch storageProvider {
+	case "":
+		if supabaseURL != "" && supabaseServiceRoleKey != "" {
+			storageProvider = "supabase"
+		} else {
+			storageProvider = "local"
+		}
+	case "local", "supabase":
+	default:
+		return nil, fmt.Errorf("STORAGE_PROVIDER must be 'local' or 'supabase' (got %q)", storageProvider)
+	}
+
+	if storageProvider == "supabase" && (supabaseURL == "" || supabaseServiceRoleKey == "") {
+		return nil, fmt.Errorf("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required when STORAGE_PROVIDER=supabase")
+	}
+
+	storageLocalDir := strings.TrimSpace(os.Getenv("STORAGE_LOCAL_DIR"))
+	if storageLocalDir == "" {
+		storageLocalDir = "./uploads"
+	}
+
+	storagePublicBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("STORAGE_PUBLIC_BASE_URL")), "/")
+	if storagePublicBaseURL == "" {
+		if storageProvider == "supabase" && supabaseURL != "" {
+			storagePublicBaseURL = fmt.Sprintf("%s/storage/v1/object/public/%s", supabaseURL, storageBucket)
+		} else {
+			storagePublicBaseURL = fmt.Sprintf("http://localhost:%s/uploads/%s", port, storageBucket)
+		}
+	}
+
+	storageUploadBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("STORAGE_UPLOAD_BASE_URL")), "/")
+	if storageUploadBaseURL == "" {
+		storageUploadBaseURL = deriveUploadBaseURL(storagePublicBaseURL, port)
 	}
 
 	esIndexPrefix := os.Getenv("ELASTICSEARCH_INDEX_PREFIX")
@@ -143,6 +179,9 @@ func Load() (*Config, error) {
 		HTTPPort:                    port,
 		DatabaseURL:                 dbURL,
 		MigrationDatabaseURL:        migURL,
+		StorageProvider:             storageProvider,
+		StorageLocalDir:             storageLocalDir,
+		StorageUploadBaseURL:        storageUploadBaseURL,
 		StorageBucket:               storageBucket,
 		StoragePublicBaseURL:        storagePublicBaseURL,
 		SupabaseURL:                 supabaseURL,
@@ -193,4 +232,11 @@ func parseIntEnv(key string, fallback int) int {
 		return fallback
 	}
 	return i
+}
+
+func deriveUploadBaseURL(storagePublicBaseURL, port string) string {
+	if parsed, err := url.Parse(storagePublicBaseURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		return fmt.Sprintf("%s://%s/storage/upload", parsed.Scheme, parsed.Host)
+	}
+	return fmt.Sprintf("http://localhost:%s/storage/upload", port)
 }
