@@ -15,13 +15,19 @@ import (
 type UserRepository interface {
 	GetUserByUsername(ctx context.Context, username string) (*models.UserDetail, error)
 	GetUserByID(ctx context.Context, id string) (*models.UserDetail, error)
-	UpdateUserProfile(ctx context.Context, id string, displayName *string, avatarAssetID *string, clearAvatar bool) (*models.UserDetail, error)
+	UpdateUserProfile(ctx context.Context, params models.UpdateUserProfileParams) (*models.UserDetail, error)
 	SoftDeleteUser(ctx context.Context, id string) error
 	PurgeDeletedUsers(ctx context.Context, cutoff time.Time, limit int) (*models.PurgeUsersResult, error)
 	Follow(ctx context.Context, followerID, followeeID string) (bool, error)
 	Unfollow(ctx context.Context, followerID, followeeID string) (bool, error)
-	GetFollowers(ctx context.Context, followeeID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
-	GetFollowing(ctx context.Context, followerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
+	GetFollowers(ctx context.Context, followeeID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
+	GetFollowing(ctx context.Context, followerID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
+	BlockUser(ctx context.Context, blockerID, blockedID string) (bool, error)
+	UnblockUser(ctx context.Context, blockerID, blockedID string) (bool, error)
+	GetBlockedUsers(ctx context.Context, blockerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
+	CreateFeedback(ctx context.Context, userID *string, category, message string) (*models.FeedbackItem, error)
+	GetUserHistory(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.HistoryItem, error)
+	ClearUserHistory(ctx context.Context, userID string) (int64, error)
 }
 
 type UserService struct {
@@ -49,11 +55,7 @@ func (s *UserService) SetStorageClient(client storage.StorageClient) {
 }
 
 func (s *UserService) AssetURL(storageKey *string) *string {
-	if storageKey == nil || *storageKey == "" {
-		return nil
-	}
-	url := fmt.Sprintf("%s/%s", s.storagePublicBaseURL, *storageKey)
-	return &url
+	return optionalAssetURL(s.storagePublicBaseURL, storageKey)
 }
 
 func (s *UserService) GetProfile(ctx context.Context, username string) (*views.PublicUserResponse, error) {
@@ -74,10 +76,15 @@ func (s *UserService) GetProfile(ctx context.Context, username string) (*views.P
 		ID:             u.ID,
 		Username:       u.Username,
 		DisplayName:    u.DisplayName,
+		Bio:            u.Bio,
 		AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+		CoverColor:     u.CoverColor,
+		CoverURL:       s.AssetURL(u.CoverStorageKey),
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
+		IsFollowing:    u.IsFollowing,
+		IsFollowedBy:   u.IsFollowedBy,
 		CreatedAt:      u.CreatedAt.Format(time.RFC3339),
 	}
 	return &res, nil
@@ -102,8 +109,11 @@ func (s *UserService) GetMe(ctx context.Context, userID string) (*views.PrivateU
 		Username:       u.Username,
 		Email:          u.Email,
 		DisplayName:    u.DisplayName,
+		Bio:            u.Bio,
 		Birthdate:      u.Birthdate.Format("2006-01-02"),
 		AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+		CoverColor:     u.CoverColor,
+		CoverURL:       s.AssetURL(u.CoverStorageKey),
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -113,15 +123,38 @@ func (s *UserService) GetMe(ctx context.Context, userID string) (*views.PrivateU
 }
 
 func (s *UserService) UpdateMe(ctx context.Context, userID string, displayName *string, avatarAssetID *string, clearAvatar bool) (*views.PrivateUserResponse, error) {
-	cleanUserID, cleanDisplayName, cleanAvatarAssetID, cleanClearAvatar, err := ValidateUpdateMe(userID, displayName, avatarAssetID, clearAvatar)
+	return s.UpdateMeWithInput(ctx, UpdateMeInput{
+		UserID:        userID,
+		DisplayName:   displayName,
+		AvatarAssetID: avatarAssetID,
+		ClearAvatar:   clearAvatar,
+	})
+}
+
+func (s *UserService) UpdateMeWithInput(ctx context.Context, in UpdateMeInput) (*views.PrivateUserResponse, error) {
+	clean, err := ValidateUpdateMeInput(in)
 	if err != nil {
 		return nil, err
 	}
 
-	u, err := s.repo.UpdateUserProfile(ctx, cleanUserID, cleanDisplayName, cleanAvatarAssetID, cleanClearAvatar)
+	u, err := s.repo.UpdateUserProfile(ctx, models.UpdateUserProfileParams{
+		ID:            clean.UserID,
+		Username:      clean.Username,
+		DisplayName:   clean.DisplayName,
+		Bio:           clean.Bio,
+		ClearBio:      clean.ClearBio,
+		CoverColor:    clean.CoverColor,
+		CoverAssetID:  clean.CoverAssetID,
+		ClearCover:    clean.ClearCover,
+		AvatarAssetID: clean.AvatarAssetID,
+		ClearAvatar:   clean.ClearAvatar,
+	})
 	if err != nil {
 		if errors.Is(err, models.ErrNotFound) {
 			return nil, ErrNotFound
+		}
+		if errors.Is(err, models.ErrUsernameTaken) {
+			return nil, fmt.Errorf("%w: %s", ErrConflict, err.Error())
 		}
 		return nil, fmt.Errorf("%w: %s", ErrValidation, err.Error())
 	}
@@ -135,8 +168,11 @@ func (s *UserService) UpdateMe(ctx context.Context, userID string, displayName *
 		Username:       u.Username,
 		Email:          u.Email,
 		DisplayName:    u.DisplayName,
+		Bio:            u.Bio,
 		Birthdate:      u.Birthdate.Format("2006-01-02"),
 		AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+		CoverColor:     u.CoverColor,
+		CoverURL:       s.AssetURL(u.CoverStorageKey),
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -189,7 +225,7 @@ func (s *UserService) UnfollowUser(ctx context.Context, currentUserID, targetUse
 	return false, nil
 }
 
-func (s *UserService) GetFollowers(ctx context.Context, targetUserID string, limit int, cursorStr string) (*views.UserListResponse, error) {
+func (s *UserService) GetFollowers(ctx context.Context, targetUserID, currentUserID string, limit int, cursorStr string) (*views.UserListResponse, error) {
 	cleanTargetID, cleanLimit, cursorTime, cursorID, err := ValidateGetFollowers(targetUserID, limit, cursorStr)
 	if err != nil {
 		return nil, err
@@ -204,7 +240,7 @@ func (s *UserService) GetFollowers(ctx context.Context, targetUserID string, lim
 	}
 
 	// Fetch limit + 1 to detect hasMore
-	users, err := s.repo.GetFollowers(ctx, cleanTargetID, cleanLimit+1, cursorTime, cursorID)
+	users, err := s.repo.GetFollowers(ctx, cleanTargetID, currentUserID, cleanLimit+1, cursorTime, cursorID)
 	if err != nil {
 		return nil, err
 	}
@@ -220,10 +256,15 @@ func (s *UserService) GetFollowers(ctx context.Context, targetUserID string, lim
 			ID:             u.ID,
 			Username:       u.Username,
 			DisplayName:    u.DisplayName,
+			Bio:            u.Bio,
 			AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+			CoverColor:     u.CoverColor,
+			CoverURL:       s.AssetURL(u.CoverStorageKey),
 			Role:           u.Role,
 			FollowerCount:  u.FollowerCount,
 			FollowingCount: u.FollowingCount,
+			IsFollowing:    u.IsFollowing,
+			IsFollowedBy:   u.IsFollowedBy,
 			CreatedAt:      u.CreatedAt.Format(time.RFC3339),
 		})
 	}
@@ -247,7 +288,7 @@ func (s *UserService) GetFollowers(ctx context.Context, targetUserID string, lim
 	}, nil
 }
 
-func (s *UserService) GetFollowing(ctx context.Context, targetUserID string, limit int, cursorStr string) (*views.UserListResponse, error) {
+func (s *UserService) GetFollowing(ctx context.Context, targetUserID, currentUserID string, limit int, cursorStr string) (*views.UserListResponse, error) {
 	cleanTargetID, cleanLimit, cursorTime, cursorID, err := ValidateGetFollowing(targetUserID, limit, cursorStr)
 	if err != nil {
 		return nil, err
@@ -261,7 +302,7 @@ func (s *UserService) GetFollowing(ctx context.Context, targetUserID string, lim
 		return nil, err
 	}
 
-	users, err := s.repo.GetFollowing(ctx, cleanTargetID, cleanLimit+1, cursorTime, cursorID)
+	users, err := s.repo.GetFollowing(ctx, cleanTargetID, currentUserID, cleanLimit+1, cursorTime, cursorID)
 	if err != nil {
 		return nil, err
 	}
@@ -277,10 +318,15 @@ func (s *UserService) GetFollowing(ctx context.Context, targetUserID string, lim
 			ID:             u.ID,
 			Username:       u.Username,
 			DisplayName:    u.DisplayName,
+			Bio:            u.Bio,
 			AvatarURL:      s.AssetURL(u.AvatarStorageKey),
+			CoverColor:     u.CoverColor,
+			CoverURL:       s.AssetURL(u.CoverStorageKey),
 			Role:           u.Role,
 			FollowerCount:  u.FollowerCount,
 			FollowingCount: u.FollowingCount,
+			IsFollowing:    u.IsFollowing,
+			IsFollowedBy:   u.IsFollowedBy,
 			CreatedAt:      u.CreatedAt.Format(time.RFC3339),
 		})
 	}
@@ -417,4 +463,175 @@ func (s *UserService) StartCleanupJob(ctx context.Context, interval, retention t
 			}
 		}
 	}()
+}
+
+// BlockUser idempotently blocks targetUserID on behalf of currentUserID.
+func (s *UserService) BlockUser(ctx context.Context, currentUserID, targetUserID string) (*views.BlockStateResponse, error) {
+	cleanUserID, cleanTargetID, err := ValidateBlockUser(currentUserID, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.repo.GetUserByID(ctx, cleanTargetID); err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if _, err := s.repo.BlockUser(ctx, cleanUserID, cleanTargetID); err != nil {
+		return nil, err
+	}
+	return &views.BlockStateResponse{Blocked: true}, nil
+}
+
+// UnblockUser idempotently unblocks targetUserID on behalf of currentUserID.
+func (s *UserService) UnblockUser(ctx context.Context, currentUserID, targetUserID string) (*views.BlockStateResponse, error) {
+	cleanUserID, cleanTargetID, err := ValidateUnblockUser(currentUserID, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.repo.GetUserByID(ctx, cleanTargetID); err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if _, err := s.repo.UnblockUser(ctx, cleanUserID, cleanTargetID); err != nil {
+		return nil, err
+	}
+	return &views.BlockStateResponse{Blocked: false}, nil
+}
+
+// GetBlockedUsers returns keyset-paginated users blocked by currentUserID.
+func (s *UserService) GetBlockedUsers(ctx context.Context, currentUserID string, limit int, cursorStr string) (*views.BlockedUsersListResponse, error) {
+	cleanUserID, cleanLimit, cursorTime, cursorID, err := ValidateUserListPagination(currentUserID, limit, cursorStr)
+	if err != nil {
+		return nil, err
+	}
+
+	users, err := s.repo.GetBlockedUsers(ctx, cleanUserID, cleanLimit+1, cursorTime, cursorID)
+	if err != nil {
+		return nil, err
+	}
+
+	hasMore := len(users) > cleanLimit
+	if hasMore {
+		users = users[:cleanLimit]
+	}
+
+	data := make([]views.BlockedUserItem, 0, len(users))
+	for _, u := range users {
+		blockedAt := u.CreatedAt.Format(time.RFC3339)
+		if u.EdgeCreatedAt != nil {
+			blockedAt = u.EdgeCreatedAt.Format(time.RFC3339)
+		}
+		data = append(data, views.BlockedUserItem{
+			ID:          u.ID,
+			Username:    u.Username,
+			DisplayName: u.DisplayName,
+			Bio:         u.Bio,
+			AvatarURL:   s.AssetURL(u.AvatarStorageKey),
+			BlockedAt:   blockedAt,
+		})
+	}
+
+	var nextCursor *string
+	if hasMore && len(users) > 0 {
+		last := users[len(users)-1]
+		edgeTime := last.CreatedAt
+		if last.EdgeCreatedAt != nil {
+			edgeTime = *last.EdgeCreatedAt
+		}
+		c := views.EncodeCursor(edgeTime, last.ID)
+		nextCursor = &c
+	}
+
+	return &views.BlockedUsersListResponse{
+		Data: data,
+		Pagination: views.PaginationMeta{
+			NextCursor: nextCursor,
+			Limit:      cleanLimit,
+			HasMore:    hasMore,
+		},
+	}, nil
+}
+
+// SubmitFeedback records user (or anonymous) feedback.
+func (s *UserService) SubmitFeedback(ctx context.Context, userID *string, category, message string) (*views.FeedbackResponse, error) {
+	cleanUserID, cat, msg, err := ValidateSubmitFeedback(userID, category, message)
+	if err != nil {
+		return nil, err
+	}
+
+	item, err := s.repo.CreateFeedback(ctx, cleanUserID, cat, msg)
+	if err != nil {
+		return nil, err
+	}
+
+	return &views.FeedbackResponse{
+		ID:        item.ID,
+		UserID:    item.UserID,
+		Category:  item.Category,
+		Message:   item.Message,
+		CreatedAt: item.CreatedAt.Format(time.RFC3339),
+	}, nil
+}
+
+// GetHistory returns keyset-paginated activity history for userID.
+func (s *UserService) GetHistory(ctx context.Context, userID string, limit int, cursorStr string) (*views.HistoryListResponse, error) {
+	cleanUserID, cleanLimit, cursorTime, cursorID, err := ValidateUserListPagination(userID, limit, cursorStr)
+	if err != nil {
+		return nil, err
+	}
+
+	entries, err := s.repo.GetUserHistory(ctx, cleanUserID, cleanLimit+1, cursorTime, cursorID)
+	if err != nil {
+		return nil, err
+	}
+
+	hasMore := len(entries) > cleanLimit
+	if hasMore {
+		entries = entries[:cleanLimit]
+	}
+
+	data := make([]views.HistoryEntryView, 0, len(entries))
+	for _, e := range entries {
+		meta := e.Metadata
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		data = append(data, views.HistoryEntryView{
+			ID:         e.ID,
+			Action:     string(e.Action),
+			EntityType: e.EntityType,
+			EntityID:   e.EntityID,
+			Metadata:   meta,
+			CreatedAt:  e.CreatedAt.Format(time.RFC3339),
+		})
+	}
+
+	var nextCursor *string
+	if hasMore && len(entries) > 0 {
+		last := entries[len(entries)-1]
+		c := views.EncodeCursor(last.CreatedAt, last.ID)
+		nextCursor = &c
+	}
+
+	return &views.HistoryListResponse{
+		Data: data,
+		Pagination: views.PaginationMeta{
+			NextCursor: nextCursor,
+			Limit:      cleanLimit,
+			HasMore:    hasMore,
+		},
+	}, nil
+}
+
+// ClearHistory deletes all activity history records for userID without modifying underlying actions.
+func (s *UserService) ClearHistory(ctx context.Context, userID string) error {
+	cleanUserID, err := ValidateGetMe(userID)
+	if err != nil {
+		return err
+	}
+	_, err = s.repo.ClearUserHistory(ctx, cleanUserID)
+	return err
 }

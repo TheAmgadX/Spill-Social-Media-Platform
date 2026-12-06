@@ -147,11 +147,7 @@ func nextSearchCursor(limit, offset int, hasMore bool) *string {
 func (s *SearchService) buildUsersSearchResponse(users []*models.UserDetail, limit, offset int, hasMore bool) *views.SearchResponse {
 	data := make([]views.PublicUserResponse, 0, len(users))
 	for _, u := range users {
-		var avatarURL *string
-		if u.AvatarStorageKey != nil && *u.AvatarStorageKey != "" {
-			url := fmt.Sprintf("%s/%s", s.storagePublicBaseURL, *u.AvatarStorageKey)
-			avatarURL = &url
-		}
+		avatarURL := optionalAssetURL(s.storagePublicBaseURL, u.AvatarStorageKey)
 		data = append(data, views.PublicUserResponse{
 			ID:             u.ID,
 			Username:       u.Username,
@@ -177,11 +173,7 @@ func (s *SearchService) buildUsersSearchResponse(users []*models.UserDetail, lim
 func (s *SearchService) buildPostsSearchResponse(posts []*models.PostDetail, limit, offset int, hasMore bool) *views.SearchResponse {
 	data := make([]views.PostResponse, 0, len(posts))
 	for _, p := range posts {
-		var avatarURL *string
-		if p.AuthorAvatarStorageKey != nil && *p.AuthorAvatarStorageKey != "" {
-			u := fmt.Sprintf("%s/%s", s.storagePublicBaseURL, *p.AuthorAvatarStorageKey)
-			avatarURL = &u
-		}
+		avatarURL := optionalAssetURL(s.storagePublicBaseURL, p.AuthorAvatarStorageKey)
 		author := views.PublicUserResponse{
 			ID:             p.AuthorID,
 			Username:       p.AuthorUsername,
@@ -197,7 +189,7 @@ func (s *SearchService) buildPostsSearchResponse(posts []*models.PostDetail, lim
 		for _, a := range p.Assets {
 			assets = append(assets, views.AssetResponse{
 				ID:        a.ID,
-				URL:       fmt.Sprintf("%s/%s", s.storagePublicBaseURL, a.StorageKey),
+				URL:       formatAssetURL(s.storagePublicBaseURL, a.StorageKey),
 				MimeType:  a.MimeType,
 				SizeBytes: a.SizeBytes,
 				Status:    a.Status,
@@ -231,11 +223,7 @@ func (s *SearchService) buildPostsSearchResponse(posts []*models.PostDetail, lim
 func (s *SearchService) buildCommentsSearchResponse(comments []*models.CommentDetail, limit, offset int, hasMore bool) *views.SearchResponse {
 	data := make([]views.CommentResponse, 0, len(comments))
 	for _, c := range comments {
-		var avatarURL *string
-		if c.AuthorAvatarStorageKey != nil && *c.AuthorAvatarStorageKey != "" {
-			u := fmt.Sprintf("%s/%s", s.storagePublicBaseURL, *c.AuthorAvatarStorageKey)
-			avatarURL = &u
-		}
+		avatarURL := optionalAssetURL(s.storagePublicBaseURL, c.AuthorAvatarStorageKey)
 		author := views.PublicUserResponse{
 			ID:             c.AuthorID,
 			Username:       c.AuthorUsername,

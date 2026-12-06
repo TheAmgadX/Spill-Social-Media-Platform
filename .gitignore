@@ -6,9 +6,9 @@
 # Binaries and build outputs
 /bin/
 /dist/
-main
-verify
-seed
+/main
+/verify
+/seed
 *.exe
 *.test
 
@@ -16,6 +16,9 @@ seed
 *.out
 coverage.html
 profile.pprof
+
+# Local uploaded assets
+/uploads/
 
 # OS and IDE files
 .DS_Store

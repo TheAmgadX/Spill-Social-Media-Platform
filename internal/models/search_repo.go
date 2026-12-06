@@ -54,7 +54,7 @@ LIMIT $2 OFFSET $3;`
 // SearchPosts searches non-deleted posts using full-text search with limit and offset.
 func (r *Repository) SearchPosts(ctx context.Context, q string, currentUserID *string, limit, offset int) ([]*PostDetail, error) {
 	query := `
-SELECT p.id, p.author_id, p.body, p.like_count, p.comment_count, p.share_count, p.created_at, p.edited_at,
+SELECT p.id, p.author_id, p.body, p.reposted_from_post_id, p.like_count, p.comment_count, p.share_count, p.created_at, p.edited_at,
        u.username, u.display_name, a_u.storage_key, u.role, u.follower_count, u.following_count, u.created_at,
        CASE WHEN $2::uuid IS NOT NULL THEN
          EXISTS (SELECT 1 FROM public.likes l WHERE l.user_id = $2::uuid AND l.post_id = p.id)
@@ -84,6 +84,7 @@ LIMIT $3 OFFSET $4;`
 			&p.ID,
 			&p.AuthorID,
 			&p.Body,
+			&p.RepostedFromPostID,
 			&p.LikeCount,
 			&p.CommentCount,
 			&p.ShareCount,
@@ -180,7 +181,7 @@ func (r *Repository) GetPostsByIDs(ctx context.Context, ids []string, currentUse
 	}
 
 	query := `
-SELECT p.id, p.author_id, p.body, p.like_count, p.comment_count, p.share_count, p.created_at, p.edited_at,
+SELECT p.id, p.author_id, p.body, p.reposted_from_post_id, p.like_count, p.comment_count, p.share_count, p.created_at, p.edited_at,
        u.username, u.display_name, a_u.storage_key, u.role, u.follower_count, u.following_count, u.created_at,
        CASE WHEN $2::uuid IS NOT NULL THEN
          EXISTS (SELECT 1 FROM public.likes l WHERE l.user_id = $2::uuid AND l.post_id = p.id)
@@ -203,6 +204,7 @@ WHERE p.id = ANY($1::uuid[]) AND p.deleted_at IS NULL AND u.deleted_at IS NULL;`
 			&p.ID,
 			&p.AuthorID,
 			&p.Body,
+			&p.RepostedFromPostID,
 			&p.LikeCount,
 			&p.CommentCount,
 			&p.ShareCount,

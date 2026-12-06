@@ -13,15 +13,23 @@ import (
 
 type callCountingPostRepo struct {
 	*FakePostRepo
-	createCalls       int
-	getByIDCalls      int
-	updateCalls       int
-	deleteCalls       int
-	getFeedCalls      int
-	getUserPostsCalls int
-	likeCalls         int
-	unlikeCalls       int
-	shareCalls        int
+	createCalls          int
+	getByIDCalls         int
+	getDeletedByIDCalls  int
+	restoreCalls         int
+	getDeletedPostsCalls int
+	hideCalls            int
+	unhideCalls          int
+	getHiddenPostsCalls  int
+	updateCalls          int
+	deleteCalls          int
+	getFeedCalls         int
+	getUserPostsCalls    int
+	likeCalls            int
+	unlikeCalls          int
+	shareCalls           int
+	repostCalls          int
+	deleteRepostCalls    int
 }
 
 func newCallCountingPostRepo() *callCountingPostRepo {
@@ -35,9 +43,44 @@ func (c *callCountingPostRepo) CreatePost(ctx context.Context, authorID, body st
 	return c.FakePostRepo.CreatePost(ctx, authorID, body, assetIDs)
 }
 
+func (c *callCountingPostRepo) CreateRepost(ctx context.Context, authorID, originalPostID, body string, assetIDs []string) (*models.PostDetail, error) {
+	c.repostCalls++
+	return c.FakePostRepo.CreateRepost(ctx, authorID, originalPostID, body, assetIDs)
+}
+
 func (c *callCountingPostRepo) GetPostByID(ctx context.Context, id string, currentUserID *string) (*models.PostDetail, error) {
 	c.getByIDCalls++
 	return c.FakePostRepo.GetPostByID(ctx, id, currentUserID)
+}
+
+func (c *callCountingPostRepo) GetDeletedPostByID(ctx context.Context, id string) (*models.PostDetail, error) {
+	c.getDeletedByIDCalls++
+	return c.FakePostRepo.GetDeletedPostByID(ctx, id)
+}
+
+func (c *callCountingPostRepo) RestorePost(ctx context.Context, id string, currentUserID *string) (*models.PostDetail, error) {
+	c.restoreCalls++
+	return c.FakePostRepo.RestorePost(ctx, id, currentUserID)
+}
+
+func (c *callCountingPostRepo) GetDeletedPostsByUser(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.PostDetail, error) {
+	c.getDeletedPostsCalls++
+	return c.FakePostRepo.GetDeletedPostsByUser(ctx, userID, limit, cursorTime, cursorID)
+}
+
+func (c *callCountingPostRepo) HidePost(ctx context.Context, userID, postID string) error {
+	c.hideCalls++
+	return c.FakePostRepo.HidePost(ctx, userID, postID)
+}
+
+func (c *callCountingPostRepo) UnhidePost(ctx context.Context, userID, postID string) error {
+	c.unhideCalls++
+	return c.FakePostRepo.UnhidePost(ctx, userID, postID)
+}
+
+func (c *callCountingPostRepo) GetHiddenPosts(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorPostID string) ([]*models.PostDetail, []time.Time, error) {
+	c.getHiddenPostsCalls++
+	return c.FakePostRepo.GetHiddenPosts(ctx, userID, limit, cursorTime, cursorPostID)
 }
 
 func (c *callCountingPostRepo) UpdatePost(ctx context.Context, id, body string) (*models.Post, error) {
@@ -48,6 +91,11 @@ func (c *callCountingPostRepo) UpdatePost(ctx context.Context, id, body string) 
 func (c *callCountingPostRepo) SoftDeletePost(ctx context.Context, id string) error {
 	c.deleteCalls++
 	return c.FakePostRepo.SoftDeletePost(ctx, id)
+}
+
+func (c *callCountingPostRepo) SoftDeleteRepostsByUserAndOriginalPost(ctx context.Context, userID, originalPostID string) ([]string, error) {
+	c.deleteRepostCalls++
+	return c.FakePostRepo.SoftDeleteRepostsByUserAndOriginalPost(ctx, userID, originalPostID)
 }
 
 func (c *callCountingPostRepo) GetFeed(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.PostDetail, error) {
@@ -417,6 +465,29 @@ func TestPostService_FailFastZeroRepoCalls(t *testing.T) {
 	}
 	if repo.getByIDCalls != 0 || repo.shareCalls != 0 {
 		t.Errorf("expected 0 repo share calls, got %d", repo.shareCalls)
+	}
+
+	// 10. ValidateRepostPost & RepostPost/DeleteRepost invalid -> 0 repo calls
+	validAuthor := uuid.NewString()
+	validOrig := uuid.NewString()
+	if _, _, _, _, err := services.ValidateRepostPost(validAuthor, validOrig, "", nil); err != nil {
+		t.Errorf("expected empty-body plain repost to pass validation, got %v", err)
+	}
+	if _, _, _, _, err := services.ValidateRepostPost(validAuthor, validOrig, strings.Repeat("R", 2001), nil); err == nil {
+		t.Errorf("expected > 2000 rune repost body to fail validation")
+	}
+	if _, _, _, _, err := services.ValidateRepostPost(validAuthor, validOrig, "ok", []string{uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()}); err == nil {
+		t.Errorf("expected > 4 assets on repost to fail validation")
+	}
+
+	if _, err := svc.RepostPost(ctx, "bad-uuid", validOrig, "", nil); err == nil {
+		t.Fatal("expected error on invalid author UUID in RepostPost")
+	}
+	if err := svc.DeleteRepost(ctx, "bad-uuid", validOrig); err == nil {
+		t.Fatal("expected error on invalid user UUID in DeleteRepost")
+	}
+	if repo.repostCalls != 0 || repo.deleteRepostCalls != 0 {
+		t.Errorf("expected 0 repo repost/deleteRepost calls, got repost=%d delete=%d", repo.repostCalls, repo.deleteRepostCalls)
 	}
 }
 

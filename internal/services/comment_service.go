@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/models"
@@ -16,6 +15,8 @@ type CommentRepository interface {
 	GetCommentByID(ctx context.Context, id string) (*models.Comment, error)
 	GetCommentsByPostID(ctx context.Context, postID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.CommentDetail, error)
 	SoftDeleteComment(ctx context.Context, id string) error
+	AddHistory(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID *string, metadata map[string]any) (*models.HistoryItem, error)
+	DeleteHistoryByActionEntity(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID string) (int64, error)
 }
 
 type CommentService struct {
@@ -37,11 +38,7 @@ func (s *CommentService) SetIndexer(indexer SearchIndexer) {
 }
 
 func (s *CommentService) ToCommentResponse(c *models.CommentDetail) views.CommentResponse {
-	var avatarURL *string
-	if c.AuthorAvatarStorageKey != nil && *c.AuthorAvatarStorageKey != "" {
-		u := fmt.Sprintf("%s/%s", s.storagePublicBaseURL, *c.AuthorAvatarStorageKey)
-		avatarURL = &u
-	}
+	avatarURL := optionalAssetURL(s.storagePublicBaseURL, c.AuthorAvatarStorageKey)
 
 	author := views.PublicUserResponse{
 		ID:             c.AuthorID,
@@ -80,6 +77,13 @@ func (s *CommentService) CreateComment(ctx context.Context, currentUserID, postI
 
 	comment, err := s.repo.CreateComment(ctx, cleanPostID, cleanUserID, cleanBody)
 	if err != nil {
+		return nil, err
+	}
+
+	entityType := "comment"
+	if _, err := s.repo.AddHistory(ctx, cleanUserID, models.HistoryActionComment, &entityType, &comment.ID, map[string]any{
+		"postId": cleanPostID,
+	}); err != nil {
 		return nil, err
 	}
 
@@ -160,6 +164,10 @@ func (s *CommentService) DeleteComment(ctx context.Context, commentID, currentUs
 	}
 
 	if err := s.repo.SoftDeleteComment(ctx, cleanCommentID); err != nil {
+		return err
+	}
+
+	if _, err := s.repo.DeleteHistoryByActionEntity(ctx, comment.AuthorID, models.HistoryActionComment, "comment", cleanCommentID); err != nil {
 		return err
 	}
 

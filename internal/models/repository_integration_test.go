@@ -417,7 +417,10 @@ func TestRepository_UserLifecycle(t *testing.T) {
 
 	// Update user profile
 	newName := "New Name"
-	updated, err := f.repo.UpdateUserProfile(f.ctx, u.ID, &newName, nil, false)
+	updated, err := f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:          u.ID,
+		DisplayName: &newName,
+	})
 	if err != nil || updated.DisplayName != newName {
 		t.Fatalf("UpdateUserProfile failed: %v", err)
 	}
@@ -434,13 +437,19 @@ func TestRepository_UserLifecycle(t *testing.T) {
 	}
 
 	// Update user profile with valid ready avatar
-	updatedAvatar, err := f.repo.UpdateUserProfile(f.ctx, u.ID, nil, &avatarAsset.ID, false)
+	updatedAvatar, err := f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:            u.ID,
+		AvatarAssetID: &avatarAsset.ID,
+	})
 	if err != nil || updatedAvatar.AvatarAssetID == nil || *updatedAvatar.AvatarAssetID != avatarAsset.ID {
 		t.Fatalf("UpdateUserProfile with valid avatar failed: %v", err)
 	}
 
 	// Clear avatar
-	clearedAvatar, err := f.repo.UpdateUserProfile(f.ctx, u.ID, nil, nil, true)
+	clearedAvatar, err := f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:          u.ID,
+		ClearAvatar: true,
+	})
 	if err != nil || clearedAvatar.AvatarAssetID != nil {
 		t.Fatalf("UpdateUserProfile clear avatar failed: %v", err)
 	}
@@ -454,7 +463,10 @@ func TestRepository_UserLifecycle(t *testing.T) {
 	}
 	_, _ = f.repo.CompleteAsset(f.ctx, otherAsset.ID)
 
-	_, err = f.repo.UpdateUserProfile(f.ctx, u.ID, nil, &otherAsset.ID, false)
+	_, err = f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:            u.ID,
+		AvatarAssetID: &otherAsset.ID,
+	})
 	if err == nil || !strings.Contains(err.Error(), "trigger validation error") {
 		t.Fatalf("expected trigger validation error when using another user's asset as avatar, got: %v", err)
 	}
@@ -479,12 +491,12 @@ func TestRepository_FollowLifecycle(t *testing.T) {
 	}
 
 	// Check followers / following
-	followers, err := f.repo.GetFollowers(f.ctx, u2.ID, 10, nil, "")
+	followers, err := f.repo.GetFollowers(f.ctx, u2.ID, u1.ID, 10, nil, "")
 	if err != nil || len(followers) != 1 || followers[0].ID != u1.ID {
 		t.Fatalf("GetFollowers failed: %v", err)
 	}
 
-	following, err := f.repo.GetFollowing(f.ctx, u1.ID, 10, nil, "")
+	following, err := f.repo.GetFollowing(f.ctx, u1.ID, u1.ID, 10, nil, "")
 	if err != nil || len(following) != 1 || following[0].ID != u2.ID {
 		t.Fatalf("GetFollowing failed: %v", err)
 	}
@@ -492,7 +504,7 @@ func TestRepository_FollowLifecycle(t *testing.T) {
 	// Test cursor pagination for followers & following
 	cursorTime := followers[0].CreatedAt
 	cursorID := followers[0].ID
-	pagedFollowers, err := f.repo.GetFollowers(f.ctx, u2.ID, 10, &cursorTime, cursorID)
+	pagedFollowers, err := f.repo.GetFollowers(f.ctx, u2.ID, u1.ID, 10, &cursorTime, cursorID)
 	if err != nil {
 		t.Fatalf("GetFollowers with cursor failed: %v", err)
 	}
@@ -502,7 +514,7 @@ func TestRepository_FollowLifecycle(t *testing.T) {
 
 	fCursorTime := following[0].CreatedAt
 	fCursorID := following[0].ID
-	pagedFollowing, err := f.repo.GetFollowing(f.ctx, u1.ID, 10, &fCursorTime, fCursorID)
+	pagedFollowing, err := f.repo.GetFollowing(f.ctx, u1.ID, u1.ID, 10, &fCursorTime, fCursorID)
 	if err != nil {
 		t.Fatalf("GetFollowing with cursor failed: %v", err)
 	}
@@ -730,7 +742,10 @@ func TestRepository_UserSoftDeleteRestoreAndPermanentPurge(t *testing.T) {
 		t.Fatalf("CreateAsset avatar failed: %v", err)
 	}
 	_, _ = f.repo.CompleteAsset(f.ctx, avatarAsset.ID)
-	if _, err := f.repo.UpdateUserProfile(f.ctx, userA.ID, nil, &avatarAsset.ID, false); err != nil {
+	if _, err := f.repo.UpdateUserProfile(f.ctx, models.UpdateUserProfileParams{
+		ID:            userA.ID,
+		AvatarAssetID: &avatarAsset.ID,
+	}); err != nil {
 		t.Fatalf("UpdateUserProfile avatar failed: %v", err)
 	}
 
@@ -805,10 +820,10 @@ func TestRepository_UserSoftDeleteRestoreAndPermanentPurge(t *testing.T) {
 	if _, err := f.repo.CreatePost(f.ctx, userA.ID, "Should fail while soft-deleted", nil); err == nil {
 		t.Errorf("expected CreatePost by soft-deleted user to fail")
 	}
-	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, 10, nil, ""); err != nil || len(followersB) != 0 {
+	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, userC.ID, 10, nil, ""); err != nil || len(followersB) != 0 {
 		t.Errorf("expected GetFollowers to exclude soft-deleted userA, got %d (err=%v)", len(followersB), err)
 	}
-	if followingC, err := f.repo.GetFollowing(f.ctx, userC.ID, 10, nil, ""); err != nil || len(followingC) != 0 {
+	if followingC, err := f.repo.GetFollowing(f.ctx, userC.ID, userC.ID, 10, nil, ""); err != nil || len(followingC) != 0 {
 		t.Errorf("expected GetFollowing to exclude soft-deleted userA, got %d (err=%v)", len(followingC), err)
 	}
 	if feedC, err := f.repo.GetFeed(f.ctx, userC.ID, 10, nil, ""); err != nil || len(feedC) != 0 {
@@ -907,7 +922,7 @@ func TestRepository_UserSoftDeleteRestoreAndPermanentPurge(t *testing.T) {
 	if usersSearch, err := f.repo.SearchUsers(f.ctx, userA.Username, 10, 0); err != nil || len(usersSearch) != 1 {
 		t.Errorf("expected SearchUsers to return restored userA, got %+v (err=%v)", usersSearch, err)
 	}
-	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, 10, nil, ""); err != nil || len(followersB) != 1 {
+	if followersB, err := f.repo.GetFollowers(f.ctx, userB.ID, userC.ID, 10, nil, ""); err != nil || len(followersB) != 1 {
 		t.Errorf("expected GetFollowers to include restored userA, got %d (err=%v)", len(followersB), err)
 	}
 	commentsOnB, err = f.repo.GetCommentsByPostID(f.ctx, postB.ID, 10, nil, "")
@@ -1001,5 +1016,128 @@ func TestRepository_UserSoftDeleteRestoreAndPermanentPurge(t *testing.T) {
 	_ = f.appPool.QueryRow(f.ctx, `SELECT following_count FROM public.users WHERE id = $1`, userC.ID).Scan(&cFollowing)
 	if bFollowers != 0 || cFollowing != 0 {
 		t.Errorf("expected userB follower_count=0 and userC following_count=0, got %d and %d", bFollowers, cFollowing)
+	}
+}
+
+func TestIntegration_BlocksFeedbackHistoryEnumAndReposts(t *testing.T) {
+	f := setupDB(t)
+
+	userA := makeTestUser(t, f, "blka")
+	userB := makeTestUser(t, f, "blkb")
+	userC := makeTestUser(t, f, "blkc")
+
+	// 1. BlockUser (self-block rejected, idempotent insert, pagination, unblock)
+	if _, err := f.repo.BlockUser(f.ctx, userA.ID, userA.ID); err == nil {
+		t.Fatalf("expected self-block to fail")
+	}
+	// Verify DB check constraint directly as well
+	if _, err := f.appPool.Exec(f.ctx, `INSERT INTO public.blocks (blocker_id, blocked_id) VALUES ($1, $1)`, userA.ID); err == nil {
+		t.Fatalf("expected no_self_block DB constraint to reject self-block")
+	}
+
+	inserted, err := f.repo.BlockUser(f.ctx, userA.ID, userB.ID)
+	if err != nil || !inserted {
+		t.Fatalf("BlockUser(A->B) failed: inserted=%v err=%v", inserted, err)
+	}
+	inserted2, err := f.repo.BlockUser(f.ctx, userA.ID, userB.ID)
+	if err != nil || inserted2 {
+		t.Fatalf("duplicate BlockUser(A->B) expected inserted=false, got %v err=%v", inserted2, err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if _, err := f.repo.BlockUser(f.ctx, userA.ID, userC.ID); err != nil {
+		t.Fatalf("BlockUser(A->C) failed: %v", err)
+	}
+
+	page1, err := f.repo.GetBlockedUsers(f.ctx, userA.ID, 1, nil, "")
+	if err != nil || len(page1) != 1 || page1[0].ID != userC.ID {
+		t.Fatalf("expected page1=[C], got %+v err=%v", page1, err)
+	}
+	page2, err := f.repo.GetBlockedUsers(f.ctx, userA.ID, 10, page1[0].EdgeCreatedAt, page1[0].ID)
+	if err != nil || len(page2) != 1 || page2[0].ID != userB.ID {
+		t.Fatalf("expected page2=[B], got %+v err=%v", page2, err)
+	}
+
+	unblocked, err := f.repo.UnblockUser(f.ctx, userA.ID, userB.ID)
+	if err != nil || !unblocked {
+		t.Fatalf("UnblockUser(A->B) failed: unblocked=%v err=%v", unblocked, err)
+	}
+
+	// 2. Feedback (authenticated + anonymous + DB check constraint)
+	fbAnon, err := f.repo.CreateFeedback(f.ctx, nil, "bug", "Anon feedback")
+	if err != nil || fbAnon.UserID != nil {
+		t.Fatalf("CreateFeedback anon failed: %+v err=%v", fbAnon, err)
+	}
+	fbAuthed, err := f.repo.CreateFeedback(f.ctx, &userA.ID, "feature", "Dark mode")
+	if err != nil || fbAuthed.UserID == nil || *fbAuthed.UserID != userA.ID {
+		t.Fatalf("CreateFeedback authed failed: %+v err=%v", fbAuthed, err)
+	}
+
+	// 3. History enum enforcement + Add/Get/DeleteByActionEntity/Clear
+	if _, err := f.appPool.Exec(f.ctx, `INSERT INTO public.user_history (user_id, action) VALUES ($1::uuid, 'follow'::public.history_action)`, userA.ID); err == nil {
+		t.Fatalf("expected DB enum public.history_action to reject 'follow'")
+	}
+	if _, err := f.repo.AddHistory(f.ctx, userA.ID, models.HistoryAction("follow"), nil, nil, nil); err == nil {
+		t.Fatalf("expected AddHistory to reject invalid enum value")
+	}
+
+	postB, err := f.repo.CreatePost(f.ctx, userB.ID, "Original post by B", nil)
+	if err != nil {
+		t.Fatalf("CreatePost failed: %v", err)
+	}
+	postType := "post"
+	if _, err := f.repo.AddHistory(f.ctx, userA.ID, models.HistoryActionLike, &postType, &postB.ID, map[string]any{"postId": postB.ID}); err != nil {
+		t.Fatalf("AddHistory(like) failed: %v", err)
+	}
+	time.Sleep(15 * time.Millisecond)
+
+	// 4. Reposts (creates a new post with reposted_from_post_id, updates share_count via trigger, supports keyset & soft delete)
+	repost, err := f.repo.CreateRepost(f.ctx, userA.ID, postB.ID, "Quote repost", nil)
+	if err != nil {
+		t.Fatalf("CreateRepost failed: %v", err)
+	}
+	if repost.RepostedFromPostID == nil || *repost.RepostedFromPostID != postB.ID {
+		t.Fatalf("expected reposted_from_post_id=%s, got %v", postB.ID, repost.RepostedFromPostID)
+	}
+	if repost.RepostedFromPost == nil || repost.RepostedFromPost.ID != postB.ID {
+		t.Fatalf("expected hydrated RepostedFromPost=%s, got %+v", postB.ID, repost.RepostedFromPost)
+	}
+	var shareCount int
+	_ = f.appPool.QueryRow(f.ctx, `SELECT share_count FROM public.posts WHERE id = $1`, postB.ID).Scan(&shareCount)
+	if shareCount != 1 {
+		t.Fatalf("expected share_count=1 after CreateRepost, got %d", shareCount)
+	}
+
+	if _, err := f.repo.AddHistory(f.ctx, userA.ID, models.HistoryActionRepost, &postType, &repost.ID, map[string]any{"repostedFromPostId": postB.ID}); err != nil {
+		t.Fatalf("AddHistory(repost) failed: %v", err)
+	}
+
+	// Pagination on GetUserHistory
+	hPage1, err := f.repo.GetUserHistory(f.ctx, userA.ID, 1, nil, "")
+	if err != nil || len(hPage1) != 1 || hPage1[0].Action != models.HistoryActionRepost {
+		t.Fatalf("expected hPage1=[repost], got %+v err=%v", hPage1, err)
+	}
+	hPage2, err := f.repo.GetUserHistory(f.ctx, userA.ID, 10, &hPage1[0].CreatedAt, hPage1[0].ID)
+	if err != nil || len(hPage2) != 1 || hPage2[0].Action != models.HistoryActionLike {
+		t.Fatalf("expected hPage2=[like], got %+v err=%v", hPage2, err)
+	}
+
+	// SoftDeleteRepostsByUserAndOriginalPost decrements share_count
+	deletedIDs, err := f.repo.SoftDeleteRepostsByUserAndOriginalPost(f.ctx, userA.ID, postB.ID)
+	if err != nil || len(deletedIDs) != 1 || deletedIDs[0] != repost.ID {
+		t.Fatalf("SoftDeleteRepostsByUserAndOriginalPost failed: ids=%v err=%v", deletedIDs, err)
+	}
+	_ = f.appPool.QueryRow(f.ctx, `SELECT share_count FROM public.posts WHERE id = $1`, postB.ID).Scan(&shareCount)
+	if shareCount != 0 {
+		t.Fatalf("expected share_count=0 after soft-deleting repost, got %d", shareCount)
+	}
+
+	// DeleteHistoryByActionEntity deletes only matching action/entity
+	removed, err := f.repo.DeleteHistoryByActionEntity(f.ctx, userA.ID, models.HistoryActionRepost, "post", repost.ID)
+	if err != nil || removed != 1 {
+		t.Fatalf("expected DeleteHistoryByActionEntity to remove 1 row, got %d err=%v", removed, err)
+	}
+	cleared, err := f.repo.ClearUserHistory(f.ctx, userA.ID)
+	if err != nil || cleared != 1 {
+		t.Fatalf("expected ClearUserHistory to remove remaining 1 row, got %d err=%v", cleared, err)
 	}
 }

@@ -197,3 +197,62 @@ func TestConfig_Load_CustomValuesAndInvalidParsing(t *testing.T) {
 		t.Errorf("expected UserCleanupInterval 12h, got %v", cfgUserLifecycle.UserCleanupInterval)
 	}
 }
+
+func TestConfig_Load_StorageProviders(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/spill_db")
+	t.Setenv("JWT_SECRET", "abcdefghijklmnopqrstuvwxyz123456")
+	t.Setenv("OTP_HMAC_KEY", "1234567890abcdefghijklmnopqrstuv")
+
+	// Auto-detects local when Supabase env vars are empty
+	t.Setenv("STORAGE_PROVIDER", "")
+	t.Setenv("STORAGE_LOCAL_DIR", "")
+	t.Setenv("STORAGE_BUCKET", "")
+	t.Setenv("STORAGE_PUBLIC_BASE_URL", "")
+	t.Setenv("STORAGE_UPLOAD_BASE_URL", "")
+	t.Setenv("SUPABASE_URL", "")
+	t.Setenv("SUPABASE_SERVICE_ROLE_KEY", "")
+
+	cfgLocal, err := config.Load()
+	if err != nil {
+		t.Fatalf("unexpected error loading local config: %v", err)
+	}
+	if cfgLocal.StorageProvider != "local" {
+		t.Errorf("expected StorageProvider 'local', got %q", cfgLocal.StorageProvider)
+	}
+	if cfgLocal.StorageLocalDir != "./uploads" {
+		t.Errorf("expected StorageLocalDir './uploads', got %q", cfgLocal.StorageLocalDir)
+	}
+	if cfgLocal.StoragePublicBaseURL != "http://localhost:8080/uploads/media" {
+		t.Errorf("expected StoragePublicBaseURL 'http://localhost:8080/uploads/media', got %q", cfgLocal.StoragePublicBaseURL)
+	}
+	if cfgLocal.StorageUploadBaseURL != "http://localhost:8080/storage/upload" {
+		t.Errorf("expected StorageUploadBaseURL 'http://localhost:8080/storage/upload', got %q", cfgLocal.StorageUploadBaseURL)
+	}
+
+	// Explicit supabase without credentials fails
+	t.Setenv("STORAGE_PROVIDER", "supabase")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error when STORAGE_PROVIDER=supabase without credentials")
+	}
+
+	// Invalid provider fails
+	t.Setenv("STORAGE_PROVIDER", "invalid-driver")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("expected error for invalid STORAGE_PROVIDER")
+	}
+
+	// Explicit supabase with credentials succeeds and computes public base URL
+	t.Setenv("STORAGE_PROVIDER", "supabase")
+	t.Setenv("SUPABASE_URL", "https://proj.supabase.co/")
+	t.Setenv("SUPABASE_SERVICE_ROLE_KEY", "service-role-key")
+	cfgSupa, err := config.Load()
+	if err != nil {
+		t.Fatalf("unexpected error loading supabase config: %v", err)
+	}
+	if cfgSupa.StorageProvider != "supabase" {
+		t.Errorf("expected StorageProvider 'supabase', got %q", cfgSupa.StorageProvider)
+	}
+	if cfgSupa.StoragePublicBaseURL != "https://proj.supabase.co/storage/v1/object/public/media" {
+		t.Errorf("unexpected supabase StoragePublicBaseURL: %q", cfgSupa.StoragePublicBaseURL)
+	}
+}

@@ -1280,3 +1280,161 @@ func TestSecurity_EmailAndBirthdateNeverInPublicResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegration_BlocksFeedbackHistoryAndReposts(t *testing.T) {
+	f := setupFixture(t)
+
+	// 1. Block & Unblock & GET /me/blocks
+	rec := doReq(f, "PUT", "/users/"+f.aliceID+"/block", f.aliceToken, nil)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on self-block, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(f, "PUT", "/users/"+uuid.NewString()+"/block", f.aliceToken, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 blocking missing user, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(f, "PUT", "/users/"+f.bobID+"/block", f.aliceToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 blocking bob, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(f, "GET", "/me/blocks", f.aliceToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /me/blocks, got %d", rec.Code)
+	}
+	var blocksRes struct {
+		Data []map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &blocksRes)
+	if len(blocksRes.Data) != 1 || blocksRes.Data[0]["id"] != f.bobID {
+		t.Fatalf("expected bob in /me/blocks, got %+v", blocksRes.Data)
+	}
+	rec = doReq(f, "DELETE", "/users/"+f.bobID+"/block", f.aliceToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 unblocking bob, got %d", rec.Code)
+	}
+	rec = doReq(f, "GET", "/me/blocks", f.aliceToken, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &blocksRes)
+	if len(blocksRes.Data) != 0 {
+		t.Fatalf("expected empty /me/blocks after unblock, got %+v", blocksRes.Data)
+	}
+
+	// 2. Feedback (guest & authenticated)
+	rec = doReq(f, "POST", "/feedback", "", map[string]any{"category": "bug", "message": "Guest report"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on guest feedback, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var guestFB map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &guestFB)
+	if guestFB["userId"] != nil {
+		t.Fatalf("expected nil/omitted userId on guest feedback, got %v", guestFB["userId"])
+	}
+
+	rec = doReq(f, "POST", "/feedback", f.aliceToken, map[string]any{"category": "ux", "message": "Auth report"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on authed feedback, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var authFB map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &authFB)
+	if authFB["userId"] != f.aliceID {
+		t.Fatalf("expected userId=%s on authed feedback, got %v", f.aliceID, authFB["userId"])
+	}
+
+	// 3. History tracking & removal on like/unlike, comment/delete, repost/delete
+	rec = doReq(f, "POST", "/posts", f.bobToken, map[string]any{"body": "Bob post for history"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create bob post failed: %d", rec.Code)
+	}
+	var bobPost map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobPost)
+	bobPostID := bobPost["id"].(string)
+
+	// Like -> history has 'like'; Unlike -> history removes 'like'
+	if rec = doReq(f, "PUT", "/posts/"+bobPostID+"/like", f.aliceToken, nil); rec.Code != http.StatusOK {
+		t.Fatalf("like failed: %d", rec.Code)
+	}
+	if rec = doReq(f, "POST", "/posts/"+bobPostID+"/comments", f.aliceToken, map[string]any{"body": "Great!"}); rec.Code != http.StatusCreated {
+		t.Fatalf("comment failed: %d", rec.Code)
+	}
+	var cmt map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &cmt)
+	cmtID := cmt["id"].(string)
+
+	if rec = doReq(f, "POST", "/posts/"+bobPostID+"/repost", f.aliceToken, map[string]any{}); rec.Code != http.StatusCreated {
+		t.Fatalf("repost failed: %d (%s)", rec.Code, rec.Body.String())
+	}
+	var repost map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &repost)
+	repostID := repost["id"].(string)
+	if repost["repostedFromPostId"] != bobPostID {
+		t.Fatalf("expected repostedFromPostId=%s, got %v", bobPostID, repost["repostedFromPostId"])
+	}
+
+	// Verify GET /me/history has all 3 actions
+	type historyResp struct {
+		Data []struct {
+			ID       string         `json:"id"`
+			Action   string         `json:"action"`
+			EntityID *string        `json:"entityId"`
+			Metadata map[string]any `json:"metadata"`
+		} `json:"data"`
+	}
+	rec = doReq(f, "GET", "/me/history", f.aliceToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /me/history failed: %d", rec.Code)
+	}
+	var h historyResp
+	_ = json.Unmarshal(rec.Body.Bytes(), &h)
+	if len(h.Data) != 3 {
+		t.Fatalf("expected 3 history items (repost, comment, like), got %d: %s", len(h.Data), rec.Body.String())
+	}
+
+	// Undo unlike, delete comment, delete repost -> history becomes empty
+	if rec = doReq(f, "DELETE", "/posts/"+bobPostID+"/like", f.aliceToken, nil); rec.Code != http.StatusOK {
+		t.Fatalf("unlike failed: %d", rec.Code)
+	}
+	if rec = doReq(f, "DELETE", "/comments/"+cmtID, f.aliceToken, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete comment failed: %d", rec.Code)
+	}
+	if rec = doReq(f, "DELETE", "/posts/"+bobPostID+"/repost", f.aliceToken, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete repost failed: %d", rec.Code)
+	}
+	if rec = doReq(f, "GET", "/posts/"+repostID, f.aliceToken, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected deleted repost to return 404, got %d", rec.Code)
+	}
+
+	rec = doReq(f, "GET", "/me/history", f.aliceToken, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &h)
+	if len(h.Data) != 0 {
+		t.Fatalf("expected 0 history items after undoing all actions, got %+v", h.Data)
+	}
+
+	// 4. Clear history does NOT remove underlying like, comment, or repost
+	doReq(f, "PUT", "/posts/"+bobPostID+"/like", f.aliceToken, nil)
+	doReq(f, "POST", "/posts/"+bobPostID+"/comments", f.aliceToken, map[string]any{"body": "Persistent comment"})
+	rec = doReq(f, "POST", "/posts", f.aliceToken, map[string]any{"body": "Quote via POST /posts", "repostedFromPostId": bobPostID})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("quote repost via POST /posts failed: %d (%s)", rec.Code, rec.Body.String())
+	}
+	var quoteRepost map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &quoteRepost)
+	quoteRepostID := quoteRepost["id"].(string)
+
+	if rec = doReq(f, "DELETE", "/me/history", f.aliceToken, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /me/history failed: %d", rec.Code)
+	}
+	rec = doReq(f, "GET", "/me/history", f.aliceToken, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &h)
+	if len(h.Data) != 0 {
+		t.Fatalf("expected 0 history items after ClearHistory, got %+v", h.Data)
+	}
+
+	// Underlying like, comment, and repost must still exist!
+	rec = doReq(f, "GET", "/posts/"+bobPostID, f.aliceToken, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobPost)
+	if bobPost["liked"] != true || bobPost["likeCount"].(float64) != 1 || bobPost["commentCount"].(float64) != 1 || bobPost["shareCount"].(float64) != 1 {
+		t.Fatalf("expected like/comment/share counts (1,1,1) and liked=true after ClearHistory, got %+v", bobPost)
+	}
+	if rec = doReq(f, "GET", "/posts/"+quoteRepostID, f.aliceToken, nil); rec.Code != http.StatusOK {
+		t.Fatalf("expected quote repost %s to remain active after ClearHistory, got %d", quoteRepostID, rec.Code)
+	}
+}

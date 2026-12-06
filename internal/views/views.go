@@ -81,10 +81,15 @@ type PublicUserResponse struct {
 	ID             string  `json:"id"`
 	Username       string  `json:"username"`
 	DisplayName    string  `json:"displayName"`
+	Bio            *string `json:"bio"`
 	AvatarURL      *string `json:"avatarUrl"`
+	CoverColor     *string `json:"coverColor"`
+	CoverURL       *string `json:"coverUrl"`
 	Role           string  `json:"role"`
 	FollowerCount  int     `json:"followerCount"`
 	FollowingCount int     `json:"followingCount"`
+	IsFollowing    bool    `json:"is_following"`
+	IsFollowedBy   bool    `json:"is_followed_by"`
 	CreatedAt      string  `json:"createdAt"`
 }
 
@@ -95,8 +100,11 @@ type PrivateUserResponse struct {
 	Username       string  `json:"username"`
 	Email          string  `json:"email"`
 	DisplayName    string  `json:"displayName"`
+	Bio            *string `json:"bio"`
 	Birthdate      string  `json:"birthdate"`
 	AvatarURL      *string `json:"avatarUrl"`
+	CoverColor     *string `json:"coverColor"`
+	CoverURL       *string `json:"coverUrl"`
 	Role           string  `json:"role"`
 	FollowerCount  int     `json:"followerCount"`
 	FollowingCount int     `json:"followingCount"`
@@ -115,7 +123,10 @@ func ToPublicUser(u *models.User, avatarURLFn func(assetID string) string) Publi
 		ID:             u.ID,
 		Username:       u.Username,
 		DisplayName:    u.DisplayName,
+		Bio:            nil,
 		AvatarURL:      avatarURL,
+		CoverColor:     nil,
+		CoverURL:       nil,
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -135,8 +146,11 @@ func ToPrivateUser(u *models.User, avatarURLFn func(assetID string) string) Priv
 		Username:       u.Username,
 		Email:          u.Email,
 		DisplayName:    u.DisplayName,
+		Bio:            nil,
 		Birthdate:      u.Birthdate.Format("2006-01-02"),
 		AvatarURL:      avatarURL,
+		CoverColor:     nil,
+		CoverURL:       nil,
 		Role:           u.Role,
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
@@ -168,16 +182,18 @@ type FollowStateResponse struct {
 
 // PostResponse is the public representation of a post.
 type PostResponse struct {
-	ID           string              `json:"id"`
-	AuthorID     string              `json:"authorId"`
-	Author       *PublicUserResponse `json:"author,omitempty"`
-	Body         string              `json:"body"`
-	Assets       []AssetResponse     `json:"assets,omitempty"`
-	LikeCount    int                 `json:"likeCount"`
-	CommentCount int                 `json:"commentCount"`
-	ShareCount   int                 `json:"shareCount"`
-	Liked        *bool               `json:"liked"` // nil for anonymous
-	CreatedAt    string              `json:"createdAt"`
+	ID                 string              `json:"id"`
+	AuthorID           string              `json:"authorId"`
+	Author             *PublicUserResponse `json:"author,omitempty"`
+	Body               string              `json:"body"`
+	Assets             []AssetResponse     `json:"assets,omitempty"`
+	RepostedFromPostID *string             `json:"repostedFromPostId,omitempty"`
+	RepostedFromPost   *PostResponse       `json:"repostedFromPost,omitempty"`
+	LikeCount          int                 `json:"likeCount"`
+	CommentCount       int                 `json:"commentCount"`
+	ShareCount         int                 `json:"shareCount"`
+	Liked              *bool               `json:"liked"` // nil for anonymous
+	CreatedAt          string              `json:"createdAt"`
 }
 
 // ---------------------------------------------------------------------------
@@ -300,6 +316,56 @@ type CommentListResponse struct {
 type SearchResponse struct {
 	Data       any            `json:"data"` // []PublicUserResponse | []PostResponse | []CommentResponse
 	Pagination PaginationMeta `json:"pagination"`
+}
+
+// ---------------------------------------------------------------------------
+// User Moderation (Blocks), Feedback & History DTOs
+// ---------------------------------------------------------------------------
+
+// BlockStateResponse is returned by PUT/DELETE /users/{id}/block.
+type BlockStateResponse struct {
+	Blocked bool `json:"blocked"`
+}
+
+// BlockedUserItem represents a user in GET /me/blocks.
+type BlockedUserItem struct {
+	ID          string  `json:"id"`
+	Username    string  `json:"username"`
+	DisplayName string  `json:"displayName"`
+	Bio         *string `json:"bio"`
+	AvatarURL   *string `json:"avatarUrl"`
+	BlockedAt   string  `json:"blockedAt"`
+}
+
+// BlockedUsersListResponse wraps a paginated list of blocked users.
+type BlockedUsersListResponse struct {
+	Data       []BlockedUserItem `json:"data"`
+	Pagination PaginationMeta    `json:"pagination"`
+}
+
+// FeedbackResponse is returned by POST /feedback.
+type FeedbackResponse struct {
+	ID        string  `json:"id"`
+	UserID    *string `json:"userId,omitempty"`
+	Category  string  `json:"category"`
+	Message   string  `json:"message"`
+	CreatedAt string  `json:"createdAt"`
+}
+
+// HistoryEntryView represents an item in GET /me/history.
+type HistoryEntryView struct {
+	ID         string         `json:"id"`
+	Action     string         `json:"action"`
+	EntityType *string        `json:"entityType,omitempty"`
+	EntityID   *string        `json:"entityId,omitempty"`
+	Metadata   map[string]any `json:"metadata"`
+	CreatedAt  string         `json:"createdAt"`
+}
+
+// HistoryListResponse wraps a paginated list of user activity history entries.
+type HistoryListResponse struct {
+	Data       []HistoryEntryView `json:"data"`
+	Pagination PaginationMeta     `json:"pagination"`
 }
 
 // DecodeCursor decodes an opaque base64 keyset cursor into (createdAt, id).

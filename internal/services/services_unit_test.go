@@ -246,6 +246,9 @@ type FakeUserRepo struct {
 	mu          sync.Mutex
 	users       map[string]*models.UserDetail
 	followers   map[string]map[string]time.Time // followeeID -> followerID -> createdAt
+	blocks      map[string]map[string]time.Time // blockerID -> blockedID -> createdAt
+	feedbacks   []*models.FeedbackItem
+	history     []*models.HistoryItem
 	purgedCalls int
 	purgeQueue  []*models.PurgeUsersResult
 	purgeErr    error
@@ -256,6 +259,7 @@ func newFakeUserRepo() *FakeUserRepo {
 	return &FakeUserRepo{
 		users:     make(map[string]*models.UserDetail),
 		followers: make(map[string]map[string]time.Time),
+		blocks:    make(map[string]map[string]time.Time),
 	}
 }
 
@@ -279,23 +283,45 @@ func (f *FakeUserRepo) GetUserByID(ctx context.Context, id string) (*models.User
 	return nil, models.ErrNotFound
 }
 
-func (f *FakeUserRepo) UpdateUserProfile(ctx context.Context, id string, displayName *string, avatarAssetID *string, clearAvatar bool) (*models.UserDetail, error) {
+func (f *FakeUserRepo) UpdateUserProfile(ctx context.Context, params models.UpdateUserProfileParams) (*models.UserDetail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	u, ok := f.users[id]
+	u, ok := f.users[params.ID]
 	if !ok || u.DeletedAt != nil {
 		return nil, models.ErrNotFound
 	}
-	if displayName != nil {
-		u.DisplayName = *displayName
+	if params.DisplayName != nil {
+		u.DisplayName = *params.DisplayName
 	}
-	if clearAvatar {
+	if params.Bio != nil {
+		u.Bio = params.Bio
+	}
+	if params.Username != nil {
+		for otherID, other := range f.users {
+			if otherID != params.ID && other.DeletedAt == nil && strings.EqualFold(other.Username, *params.Username) {
+				return nil, models.ErrUsernameTaken
+			}
+		}
+		u.Username = *params.Username
+	}
+	if params.CoverColor != nil {
+		u.CoverColor = params.CoverColor
+	}
+	if params.ClearAvatar {
 		u.AvatarAssetID = nil
 		u.AvatarStorageKey = nil
-	} else if avatarAssetID != nil {
-		u.AvatarAssetID = avatarAssetID
-		k := "u/" + id + "/" + *avatarAssetID + ".png"
+	} else if params.AvatarAssetID != nil {
+		u.AvatarAssetID = params.AvatarAssetID
+		k := "u/" + params.ID + "/" + *params.AvatarAssetID + ".png"
 		u.AvatarStorageKey = &k
+	}
+	if params.ClearCover {
+		u.CoverAssetID = nil
+		u.CoverStorageKey = nil
+	} else if params.CoverAssetID != nil {
+		u.CoverAssetID = params.CoverAssetID
+		k := "u/" + params.ID + "/" + *params.CoverAssetID + ".png"
+		u.CoverStorageKey = &k
 	}
 	return u, nil
 }
@@ -337,7 +363,18 @@ func (f *FakeUserRepo) Unfollow(ctx context.Context, followerID, followeeID stri
 	return false, nil
 }
 
-func (f *FakeUserRepo) GetFollowers(ctx context.Context, followeeID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
+func (f *FakeUserRepo) hasFollowEdgeLocked(followerID, followeeID string) bool {
+	if followerID == "" || followeeID == "" {
+		return false
+	}
+	if m, ok := f.followers[followeeID]; ok {
+		_, exists := m[followerID]
+		return exists
+	}
+	return false
+}
+
+func (f *FakeUserRepo) GetFollowers(ctx context.Context, followeeID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var res []*models.UserDetail
@@ -346,6 +383,8 @@ func (f *FakeUserRepo) GetFollowers(ctx context.Context, followeeID string, limi
 			if u, ok := f.users[fID]; ok {
 				uCopy := *u
 				uCopy.EdgeCreatedAt = &t
+				uCopy.IsFollowing = f.hasFollowEdgeLocked(currentUserID, u.ID)
+				uCopy.IsFollowedBy = f.hasFollowEdgeLocked(u.ID, currentUserID)
 				res = append(res, &uCopy)
 				if len(res) >= limit {
 					break
@@ -356,7 +395,7 @@ func (f *FakeUserRepo) GetFollowers(ctx context.Context, followeeID string, limi
 	return res, nil
 }
 
-func (f *FakeUserRepo) GetFollowing(ctx context.Context, followerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
+func (f *FakeUserRepo) GetFollowing(ctx context.Context, followerID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var res []*models.UserDetail
@@ -365,6 +404,8 @@ func (f *FakeUserRepo) GetFollowing(ctx context.Context, followerID string, limi
 			if u, ok := f.users[fID]; ok {
 				uCopy := *u
 				uCopy.EdgeCreatedAt = &t
+				uCopy.IsFollowing = f.hasFollowEdgeLocked(currentUserID, u.ID)
+				uCopy.IsFollowedBy = f.hasFollowEdgeLocked(u.ID, currentUserID)
 				res = append(res, &uCopy)
 				if len(res) >= limit {
 					break
@@ -415,12 +456,163 @@ func (f *FakeUserRepo) PurgeDeletedUsers(ctx context.Context, cutoff time.Time, 
 	return res, nil
 }
 
+func (f *FakeUserRepo) BlockUser(ctx context.Context, blockerID, blockedID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if blockerID == blockedID {
+		return false, fmt.Errorf("cannot block yourself")
+	}
+	if f.blocks[blockerID] == nil {
+		f.blocks[blockerID] = make(map[string]time.Time)
+	}
+	if _, exists := f.blocks[blockerID][blockedID]; exists {
+		return false, nil
+	}
+	f.blocks[blockerID][blockedID] = time.Now()
+	return true, nil
+}
+
+func (f *FakeUserRepo) UnblockUser(ctx context.Context, blockerID, blockedID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.blocks[blockerID] == nil {
+		return false, nil
+	}
+	if _, exists := f.blocks[blockerID][blockedID]; !exists {
+		return false, nil
+	}
+	delete(f.blocks[blockerID], blockedID)
+	return true, nil
+}
+
+func (f *FakeUserRepo) GetBlockedUsers(ctx context.Context, blockerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var res []*models.UserDetail
+	for blockedID, t := range f.blocks[blockerID] {
+		u, ok := f.users[blockedID]
+		if !ok || u.DeletedAt != nil {
+			continue
+		}
+		if cursorTime != nil && cursorID != "" {
+			if t.After(*cursorTime) || (t.Equal(*cursorTime) && blockedID >= cursorID) {
+				continue
+			}
+		}
+		uCopy := *u
+		tCopy := t
+		uCopy.EdgeCreatedAt = &tCopy
+		res = append(res, &uCopy)
+		if len(res) >= limit {
+			break
+		}
+	}
+	return res, nil
+}
+
+func (f *FakeUserRepo) CreateFeedback(ctx context.Context, userID *string, category, message string) (*models.FeedbackItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	item := &models.FeedbackItem{
+		ID:        uuid.NewString(),
+		UserID:    userID,
+		Category:  category,
+		Message:   message,
+		CreatedAt: time.Now(),
+	}
+	f.feedbacks = append(f.feedbacks, item)
+	return item, nil
+}
+
+func (f *FakeUserRepo) AddHistory(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID *string, metadata map[string]any) (*models.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return nil, fmt.Errorf("invalid history action: %q", action)
+	}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	item := &models.HistoryItem{
+		ID:         uuid.NewString(),
+		UserID:     userID,
+		Action:     action,
+		EntityType: entityType,
+		EntityID:   entityID,
+		Metadata:   metadata,
+		CreatedAt:  time.Now(),
+	}
+	f.history = append(f.history, item)
+	return item, nil
+}
+
+func (f *FakeUserRepo) DeleteHistoryByActionEntity(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return 0, fmt.Errorf("invalid history action: %q", action)
+	}
+	var kept []*models.HistoryItem
+	var removed int64
+	for _, h := range f.history {
+		matchEntityType := h.EntityType != nil && *h.EntityType == entityType
+		matchEntityID := h.EntityID != nil && *h.EntityID == entityID
+		if h.UserID == userID && h.Action == action && matchEntityType && matchEntityID {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	f.history = kept
+	return removed, nil
+}
+
+func (f *FakeUserRepo) GetUserHistory(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var res []*models.HistoryItem
+	for i := len(f.history) - 1; i >= 0; i-- {
+		h := f.history[i]
+		if h.UserID != userID {
+			continue
+		}
+		if cursorTime != nil && cursorID != "" {
+			if h.CreatedAt.After(*cursorTime) || (h.CreatedAt.Equal(*cursorTime) && h.ID >= cursorID) {
+				continue
+			}
+		}
+		res = append(res, h)
+		if len(res) >= limit {
+			break
+		}
+	}
+	return res, nil
+}
+
+func (f *FakeUserRepo) ClearUserHistory(ctx context.Context, userID string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var kept []*models.HistoryItem
+	var removed int64
+	for _, h := range f.history {
+		if h.UserID == userID {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	f.history = kept
+	return removed, nil
+}
+
 type FakePostRepo struct {
-	mu     sync.Mutex
-	posts  map[string]*models.PostDetail
-	users  map[string]*models.UserDetail
-	likes  map[string]map[string]bool // postID -> userID -> true
-	shares map[string]*models.Share
+	mu      sync.Mutex
+	posts   map[string]*models.PostDetail
+	users   map[string]*models.UserDetail
+	likes   map[string]map[string]bool // postID -> userID -> true
+	shares  map[string]*models.Share
+	hidden  map[string]map[string]time.Time // userID -> postID -> hiddenAt
+	history []*models.HistoryItem
 }
 
 func newFakePostRepo() *FakePostRepo {
@@ -429,6 +621,7 @@ func newFakePostRepo() *FakePostRepo {
 		users:  make(map[string]*models.UserDetail),
 		likes:  make(map[string]map[string]bool),
 		shares: make(map[string]*models.Share),
+		hidden: make(map[string]map[string]time.Time),
 	}
 }
 
@@ -468,6 +661,42 @@ func (f *FakePostRepo) CreatePost(ctx context.Context, authorID, body string, as
 	return p, nil
 }
 
+func (f *FakePostRepo) CreateRepost(ctx context.Context, authorID, originalPostID, body string, assetIDs []string) (*models.PostDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	orig, ok := f.posts[originalPostID]
+	if !ok || orig.DeletedAt != nil {
+		return nil, models.ErrNotFound
+	}
+	id := uuid.NewString()
+	origIDCopy := originalPostID
+	origCopy := *orig
+	p := &models.PostDetail{
+		Post: models.Post{
+			ID:                 id,
+			AuthorID:           authorID,
+			Body:               body,
+			RepostedFromPostID: &origIDCopy,
+			CreatedAt:          time.Now(),
+		},
+		Assets:           []models.PostAssetInfo{},
+		RepostedFromPost: &origCopy,
+	}
+	for i, aid := range assetIDs {
+		p.Assets = append(p.Assets, models.PostAssetInfo{
+			ID:         aid,
+			StorageKey: "u/" + authorID + "/" + aid + ".png",
+			MimeType:   "image/png",
+			SizeBytes:  1024,
+			Status:     "ready",
+			Position:   i,
+		})
+	}
+	orig.ShareCount++
+	f.posts[id] = p
+	return p, nil
+}
+
 func (f *FakePostRepo) GetPostByID(ctx context.Context, id string, currentUserID *string) (*models.PostDetail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -481,6 +710,90 @@ func (f *FakePostRepo) GetPostByID(ctx context.Context, id string, currentUserID
 		pCopy.Liked = &liked
 	}
 	return &pCopy, nil
+}
+
+func (f *FakePostRepo) GetDeletedPostByID(ctx context.Context, id string) (*models.PostDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.posts[id]
+	if !ok || p.DeletedAt == nil {
+		return nil, models.ErrNotFound
+	}
+	pCopy := *p
+	return &pCopy, nil
+}
+
+func (f *FakePostRepo) RestorePost(ctx context.Context, id string, currentUserID *string) (*models.PostDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.posts[id]
+	if !ok || p.DeletedAt == nil {
+		return nil, models.ErrNotFound
+	}
+	p.DeletedAt = nil
+	pCopy := *p
+	if currentUserID != nil && f.likes[id] != nil && f.likes[id][*currentUserID] {
+		liked := true
+		pCopy.Liked = &liked
+	}
+	return &pCopy, nil
+}
+
+func (f *FakePostRepo) GetDeletedPostsByUser(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.PostDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var res []*models.PostDetail
+	for _, p := range f.posts {
+		if p.AuthorID == userID && p.DeletedAt != nil {
+			pCopy := *p
+			res = append(res, &pCopy)
+			if len(res) >= limit {
+				break
+			}
+		}
+	}
+	return res, nil
+}
+
+func (f *FakePostRepo) HidePost(ctx context.Context, userID, postID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.hidden[userID] == nil {
+		f.hidden[userID] = make(map[string]time.Time)
+	}
+	if _, exists := f.hidden[userID][postID]; !exists {
+		f.hidden[userID][postID] = time.Now()
+	}
+	return nil
+}
+
+func (f *FakePostRepo) UnhidePost(ctx context.Context, userID, postID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.hidden[userID] != nil {
+		delete(f.hidden[userID], postID)
+	}
+	return nil
+}
+
+func (f *FakePostRepo) GetHiddenPosts(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorPostID string) ([]*models.PostDetail, []time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var posts []*models.PostDetail
+	var times []time.Time
+	for postID, hiddenAt := range f.hidden[userID] {
+		p, ok := f.posts[postID]
+		if !ok || p.DeletedAt != nil {
+			continue
+		}
+		pCopy := *p
+		posts = append(posts, &pCopy)
+		times = append(times, hiddenAt)
+		if len(posts) >= limit {
+			break
+		}
+	}
+	return posts, times, nil
 }
 
 func (f *FakePostRepo) UpdatePost(ctx context.Context, id, body string) (*models.Post, error) {
@@ -505,7 +818,29 @@ func (f *FakePostRepo) SoftDeletePost(ctx context.Context, id string) error {
 	}
 	now := time.Now()
 	p.DeletedAt = &now
+	if p.RepostedFromPostID != nil {
+		if orig, ok := f.posts[*p.RepostedFromPostID]; ok {
+			orig.ShareCount = max(0, orig.ShareCount-1)
+		}
+	}
 	return nil
+}
+
+func (f *FakePostRepo) SoftDeleteRepostsByUserAndOriginalPost(ctx context.Context, userID, originalPostID string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	var ids []string
+	for _, p := range f.posts {
+		if p.AuthorID == userID && p.DeletedAt == nil && p.RepostedFromPostID != nil && *p.RepostedFromPostID == originalPostID {
+			p.DeletedAt = &now
+			ids = append(ids, p.ID)
+			if orig, ok := f.posts[originalPostID]; ok {
+				orig.ShareCount = max(0, orig.ShareCount-1)
+			}
+		}
+	}
+	return ids, nil
 }
 
 func (f *FakePostRepo) GetFeed(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.PostDetail, error) {
@@ -514,6 +849,11 @@ func (f *FakePostRepo) GetFeed(ctx context.Context, userID string, limit int, cu
 	var res []*models.PostDetail
 	for _, p := range f.posts {
 		if p.DeletedAt == nil {
+			if f.hidden[userID] != nil {
+				if _, isHidden := f.hidden[userID][p.ID]; isHidden {
+					continue
+				}
+			}
 			res = append(res, p)
 			if len(res) >= limit {
 				break
@@ -584,10 +924,54 @@ func (f *FakePostRepo) CreateShare(ctx context.Context, userID, postID string, q
 	return s, nil
 }
 
+func (f *FakePostRepo) AddHistory(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID *string, metadata map[string]any) (*models.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return nil, fmt.Errorf("invalid history action: %q", action)
+	}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	item := &models.HistoryItem{
+		ID:         uuid.NewString(),
+		UserID:     userID,
+		Action:     action,
+		EntityType: entityType,
+		EntityID:   entityID,
+		Metadata:   metadata,
+		CreatedAt:  time.Now(),
+	}
+	f.history = append(f.history, item)
+	return item, nil
+}
+
+func (f *FakePostRepo) DeleteHistoryByActionEntity(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return 0, fmt.Errorf("invalid history action: %q", action)
+	}
+	var kept []*models.HistoryItem
+	var removed int64
+	for _, h := range f.history {
+		matchEntityType := h.EntityType != nil && *h.EntityType == entityType
+		matchEntityID := h.EntityID != nil && *h.EntityID == entityID
+		if h.UserID == userID && h.Action == action && matchEntityType && matchEntityID {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	f.history = kept
+	return removed, nil
+}
+
 type FakeCommentRepo struct {
 	mu       sync.Mutex
 	comments map[string]*models.CommentDetail
 	posts    map[string]*models.PostDetail
+	history  []*models.HistoryItem
 }
 
 func newFakeCommentRepo() *FakeCommentRepo {
@@ -661,6 +1045,49 @@ func (f *FakeCommentRepo) SoftDeleteComment(ctx context.Context, id string) erro
 		return nil
 	}
 	return models.ErrNotFound
+}
+
+func (f *FakeCommentRepo) AddHistory(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID *string, metadata map[string]any) (*models.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return nil, fmt.Errorf("invalid history action: %q", action)
+	}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	item := &models.HistoryItem{
+		ID:         uuid.NewString(),
+		UserID:     userID,
+		Action:     action,
+		EntityType: entityType,
+		EntityID:   entityID,
+		Metadata:   metadata,
+		CreatedAt:  time.Now(),
+	}
+	f.history = append(f.history, item)
+	return item, nil
+}
+
+func (f *FakeCommentRepo) DeleteHistoryByActionEntity(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return 0, fmt.Errorf("invalid history action: %q", action)
+	}
+	var kept []*models.HistoryItem
+	var removed int64
+	for _, h := range f.history {
+		matchEntityType := h.EntityType != nil && *h.EntityType == entityType
+		matchEntityID := h.EntityID != nil && *h.EntityID == entityID
+		if h.UserID == userID && h.Action == action && matchEntityType && matchEntityID {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	f.history = kept
+	return removed, nil
 }
 
 type FakeAssetRepo struct {
@@ -796,6 +1223,7 @@ func (f *FakeSearchRepo) GetCommentsByIDs(ctx context.Context, ids []string) ([]
 type MockStorageClient struct {
 	mu      sync.Mutex
 	objects map[string]int64
+	signErr error
 }
 
 func newMockStorageClient() *MockStorageClient {
@@ -803,6 +1231,9 @@ func newMockStorageClient() *MockStorageClient {
 }
 
 func (m *MockStorageClient) CreateSignedUploadURL(ctx context.Context, bucket, objectKey string) (string, error) {
+	if m.signErr != nil {
+		return "", m.signErr
+	}
 	return "https://storage.local/upload/" + bucket + "/" + objectKey, nil
 }
 
@@ -1165,29 +1596,24 @@ func TestAuthService_RefreshTokenReuseDetection(t *testing.T) {
 
 		u, _ := repo.CreateUser(ctx, "refreshtest", "refresh@example.com", "Refresh Test", time.Date(1995, 1, 1, 0, 0, 0, 0, time.UTC), "user")
 
-		// Issue initial refresh token
 		rawToken, _ := auth.GenerateRefreshToken()
 		tokenHash := auth.HashRefreshToken(rawToken)
 		_ = repo.CreateRefreshToken(ctx, u.ID, tokenHash, nil, time.Now().Add(30*24*time.Hour))
 
-		// First rotation: valid token rotates successfully
 		tokens1, err := svc.RefreshToken(ctx, rawToken, "agent-1")
 		if err != nil {
 			t.Fatalf("first refresh failed: %v", err)
 		}
 
-		// Second rotation using the OLD rawToken: must trigger token reuse detection!
 		_, err = svc.RefreshToken(ctx, rawToken, "agent-hacker")
 		if !errors.Is(err, services.ErrTokenRevoked) {
 			t.Fatalf("expected ErrTokenRevoked on reuse, got %v", err)
 		}
 
-		// Verify that all refresh tokens for user were revoked
 		if !repo.revokedUsers[u.ID] {
 			t.Errorf("expected RevokeAllUserRefreshTokens to be called on token reuse")
 		}
 
-		// Even the new token issued in rotation 1 should now be revoked!
 		_, err = svc.RefreshToken(ctx, tokens1.RefreshToken, "agent-1")
 		if !errors.Is(err, services.ErrTokenRevoked) {
 			t.Errorf("expected new token to also be revoked after reuse incident, got %v", err)
@@ -1203,7 +1629,6 @@ func TestAuthService_RefreshTokenReuseDetection(t *testing.T) {
 
 		rawToken, _ := auth.GenerateRefreshToken()
 		tokenHash := auth.HashRefreshToken(rawToken)
-		// Token expired 1 hour ago
 		_ = repo.CreateRefreshToken(ctx, u.ID, tokenHash, nil, time.Now().Add(-1*time.Hour))
 
 		_, err := svc.RefreshToken(ctx, rawToken, "agent")
@@ -1226,20 +1651,17 @@ func TestServices_AdditionalRules(t *testing.T) {
 		authorID := uuid.NewString()
 		assetID := uuid.NewString()
 
-		// Both empty
 		_, err := svc.CreatePost(ctx, authorID, "   ", []string{})
 		if !errors.Is(err, services.ErrValidation) {
 			t.Errorf("expected ErrValidation on empty body and no images, got %v", err)
 		}
 
-		// Body too long (> 2000 chars)
 		longBody := strings.Repeat("a", 2001)
 		_, err = svc.CreatePost(ctx, authorID, longBody, nil)
 		if !errors.Is(err, services.ErrValidation) {
 			t.Errorf("expected ErrValidation on body > 2000 chars, got %v", err)
 		}
 
-		// Valid image only
 		p, err := svc.CreatePost(ctx, authorID, "", []string{assetID})
 		if err != nil || p == nil {
 			t.Fatalf("expected success with asset only, got %v", err)
@@ -1254,21 +1676,18 @@ func TestServices_AdditionalRules(t *testing.T) {
 		nonExistentID := uuid.NewString()
 		p, _ := repo.CreatePost(ctx, authorID, "Post to share", nil)
 
-		// Quote > 500
 		longQuote := strings.Repeat("q", 501)
 		_, err := svc.SharePost(ctx, userID, p.ID, &longQuote)
 		if !errors.Is(err, services.ErrValidation) {
 			t.Errorf("expected ErrValidation on quote > 500, got %v", err)
 		}
 
-		// Non-existent post
 		quote := "Nice"
 		_, err = svc.SharePost(ctx, userID, nonExistentID, &quote)
 		if !errors.Is(err, services.ErrNotFound) {
 			t.Errorf("expected ErrNotFound on nonexistent post share, got %v", err)
 		}
 
-		// Valid share
 		sh, err := svc.SharePost(ctx, userID, p.ID, &quote)
 		if err != nil || sh == nil {
 			t.Fatalf("expected valid share, got %v", err)
@@ -1292,25 +1711,21 @@ func TestServices_AdditionalRules(t *testing.T) {
 		svc := services.NewAssetService(repo, store, "media", "https://storage.local")
 		ownerID := uuid.NewString()
 
-		// Size > 5MB
 		_, _, err := svc.CreateAsset(ctx, ownerID, "post_image", "image/png", 5242881)
 		if !errors.Is(err, services.ErrPayloadTooLarge) {
 			t.Errorf("expected ErrPayloadTooLarge, got %v", err)
 		}
 
-		// Size < 1
 		_, _, err = svc.CreateAsset(ctx, ownerID, "post_image", "image/png", 0)
 		if !errors.Is(err, services.ErrValidation) {
 			t.Errorf("expected ErrValidation on size < 1, got %v", err)
 		}
 
-		// Invalid mime type
 		_, _, err = svc.CreateAsset(ctx, ownerID, "post_image", "image/gif", 1024)
 		if !errors.Is(err, services.ErrValidation) {
 			t.Errorf("expected ErrValidation on invalid mime, got %v", err)
 		}
 
-		// Invalid kind
 		_, _, err = svc.CreateAsset(ctx, ownerID, "invalid_kind", "image/png", 1024)
 		if !errors.Is(err, services.ErrValidation) {
 			t.Errorf("expected ErrValidation on invalid kind, got %v", err)
@@ -1321,19 +1736,16 @@ func TestServices_AdditionalRules(t *testing.T) {
 		repo := &FakeSearchRepo{}
 		svc := services.NewSearchService(repo, "https://storage.local")
 
-		// Empty q
 		_, err := svc.Search(ctx, "", "posts", nil, 20, "")
 		if !errors.Is(err, services.ErrValidation) {
 			t.Errorf("expected ErrValidation on empty q, got %v", err)
 		}
 
-		// q > 200
 		_, err = svc.Search(ctx, strings.Repeat("x", 201), "posts", nil, 20, "")
 		if !errors.Is(err, services.ErrValidation) {
 			t.Errorf("expected ErrValidation on q > 200, got %v", err)
 		}
 
-		// Invalid type
 		_, err = svc.Search(ctx, "query", "unknown", nil, 20, "")
 		if !errors.Is(err, services.ErrValidation) {
 			t.Errorf("expected ErrValidation on invalid type, got %v", err)
@@ -1378,7 +1790,6 @@ func TestUserService_FullSuite(t *testing.T) {
 	repo.users[u1ID] = u1
 	repo.users[u2ID] = u2
 
-	// GetProfile
 	p, err := svc.GetProfile(ctx, "alice")
 	if err != nil || p.Username != "alice" {
 		t.Fatalf("failed GetProfile: %v", err)
@@ -1388,7 +1799,6 @@ func TestUserService_FullSuite(t *testing.T) {
 		t.Errorf("expected ErrNotFound for nonexistent user, got %v", err)
 	}
 
-	// GetMe
 	me, err := svc.GetMe(ctx, u1ID)
 	if err != nil || me.Email != "alice@example.com" {
 		t.Fatalf("failed GetMe: %v", err)
@@ -1398,7 +1808,6 @@ func TestUserService_FullSuite(t *testing.T) {
 		t.Errorf("expected ErrNotFound for nonexistent me, got %v", err)
 	}
 
-	// UpdateMe
 	longName := strings.Repeat("n", 51)
 	_, err = svc.UpdateMe(ctx, u1ID, &longName, nil, false)
 	if !errors.Is(err, services.ErrValidation) {
@@ -1419,7 +1828,6 @@ func TestUserService_FullSuite(t *testing.T) {
 		t.Fatalf("failed clearing avatar: %v", err)
 	}
 
-	// Follow & Unfollow
 	_, err = svc.FollowUser(ctx, u1ID, nonExistentID)
 	if !errors.Is(err, services.ErrNotFound) {
 		t.Errorf("expected ErrNotFound following nonexistent user, got %v", err)
@@ -1438,32 +1846,30 @@ func TestUserService_FullSuite(t *testing.T) {
 		t.Fatalf("failed unfollow user: %v", err)
 	}
 
-	// Re-follow for followers list test
 	_, _ = svc.FollowUser(ctx, u1ID, u2ID)
 
-	// GetFollowers & GetFollowing
-	fList, err := svc.GetFollowers(ctx, u2ID, 10, "")
+	fList, err := svc.GetFollowers(ctx, u2ID, u1ID, 10, "")
 	if err != nil || len(fList.Data) == 0 {
 		t.Fatalf("failed GetFollowers: %v", err)
 	}
-	_, err = svc.GetFollowers(ctx, nonExistentID, 10, "")
+	_, err = svc.GetFollowers(ctx, nonExistentID, u1ID, 10, "")
 	if !errors.Is(err, services.ErrNotFound) {
 		t.Errorf("expected ErrNotFound on GetFollowers for nonexistent user, got %v", err)
 	}
-	_, err = svc.GetFollowers(ctx, u2ID, 10, "invalid-cursor-encoding")
+	_, err = svc.GetFollowers(ctx, u2ID, u1ID, 10, "invalid-cursor-encoding")
 	if !errors.Is(err, services.ErrValidation) {
 		t.Errorf("expected ErrValidation on invalid cursor, got %v", err)
 	}
 
-	followingList, err := svc.GetFollowing(ctx, u1ID, 10, "")
+	followingList, err := svc.GetFollowing(ctx, u1ID, u1ID, 10, "")
 	if err != nil || len(followingList.Data) == 0 {
 		t.Fatalf("failed GetFollowing: %v", err)
 	}
-	_, err = svc.GetFollowing(ctx, nonExistentID, 10, "")
+	_, err = svc.GetFollowing(ctx, nonExistentID, u1ID, 10, "")
 	if !errors.Is(err, services.ErrNotFound) {
 		t.Errorf("expected ErrNotFound on GetFollowing for nonexistent user, got %v", err)
 	}
-	_, err = svc.GetFollowing(ctx, u1ID, 10, "invalid-cursor-encoding")
+	_, err = svc.GetFollowing(ctx, u1ID, u1ID, 10, "invalid-cursor-encoding")
 	if !errors.Is(err, services.ErrValidation) {
 		t.Errorf("expected ErrValidation on invalid cursor, got %v", err)
 	}
@@ -1483,13 +1889,11 @@ func TestPostService_FullSuite(t *testing.T) {
 	u := &models.UserDetail{ID: authorID, Username: "auth", DisplayName: "Auth User"}
 	repo.users[authorID] = u
 
-	// CreatePost
 	p, err := svc.CreatePost(ctx, authorID, "Valid post body", []string{asset1, asset2})
 	if err != nil || p == nil {
 		t.Fatalf("failed CreatePost: %v", err)
 	}
 
-	// GetPost
 	gp, err := svc.GetPost(ctx, p.ID, nil)
 	if err != nil || gp.ID != p.ID {
 		t.Fatalf("failed GetPost: %v", err)
@@ -1499,7 +1903,6 @@ func TestPostService_FullSuite(t *testing.T) {
 		t.Errorf("expected ErrNotFound on nonexistent GetPost, got %v", err)
 	}
 
-	// UpdatePost
 	_, err = svc.UpdatePost(ctx, p.ID, authorID, "user", "")
 	if !errors.Is(err, services.ErrValidation) {
 		t.Errorf("expected ErrValidation on empty post update, got %v", err)
@@ -1513,7 +1916,6 @@ func TestPostService_FullSuite(t *testing.T) {
 		t.Fatalf("failed valid UpdatePost: %v", err)
 	}
 
-	// LikePost & UnlikePost
 	liked, err := svc.LikePost(ctx, likerID, p.ID)
 	if err != nil || !liked {
 		t.Fatalf("failed LikePost: %v", err)
@@ -1532,7 +1934,6 @@ func TestPostService_FullSuite(t *testing.T) {
 		t.Errorf("expected ErrNotFound on unliking nonexistent post, got %v", err)
 	}
 
-	// GetFeed
 	feed, err := svc.GetFeed(ctx, authorID, 10, "")
 	if err != nil || len(feed.Data) == 0 {
 		t.Fatalf("failed GetFeed: %v", err)
@@ -1542,7 +1943,6 @@ func TestPostService_FullSuite(t *testing.T) {
 		t.Errorf("expected ErrValidation on bad feed cursor, got %v", err)
 	}
 
-	// GetUserPosts
 	uPosts, err := svc.GetUserPosts(ctx, authorID, nil, 10, "")
 	if err != nil || len(uPosts.Data) == 0 {
 		t.Fatalf("failed GetUserPosts: %v", err)
@@ -1554,6 +1954,86 @@ func TestPostService_FullSuite(t *testing.T) {
 	_, err = svc.GetUserPosts(ctx, authorID, nil, 10, "bad-cursor")
 	if !errors.Is(err, services.ErrValidation) {
 		t.Errorf("expected ErrValidation on bad user posts cursor, got %v", err)
+	}
+}
+
+func TestPostService_DeletedPosts_Restore_And_HiddenPosts(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakePostRepo()
+	svc := services.NewPostService(repo, "https://storage.local")
+
+	authorID := uuid.NewString()
+	otherUserID := uuid.NewString()
+	adminID := uuid.NewString()
+
+	p1, err := svc.CreatePost(ctx, authorID, "Post 1", nil)
+	if err != nil {
+		t.Fatalf("CreatePost failed: %v", err)
+	}
+	p2, err := svc.CreatePost(ctx, authorID, "Post 2 to delete", nil)
+	if err != nil {
+		t.Fatalf("CreatePost failed: %v", err)
+	}
+
+	if err := svc.DeletePost(ctx, p2.ID, authorID, "user"); err != nil {
+		t.Fatalf("DeletePost failed: %v", err)
+	}
+
+	if _, err := svc.GetPost(ctx, p2.ID, nil); !errors.Is(err, services.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for deleted post, got %v", err)
+	}
+
+	delList, err := svc.GetDeletedPosts(ctx, authorID, 20, "")
+	if err != nil {
+		t.Fatalf("GetDeletedPosts failed: %v", err)
+	}
+	if len(delList.Data) != 1 || delList.Data[0].ID != p2.ID {
+		t.Fatalf("expected deleted post %s in list, got %+v", p2.ID, delList.Data)
+	}
+
+	if _, err := svc.RestorePost(ctx, p2.ID, otherUserID, "user"); !errors.Is(err, services.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden for non-owner restore, got %v", err)
+	}
+
+	restored, err := svc.RestorePost(ctx, p2.ID, authorID, "user")
+	if err != nil || restored.ID != p2.ID {
+		t.Fatalf("RestorePost failed: %v", err)
+	}
+	if _, err := svc.GetPost(ctx, p2.ID, nil); err != nil {
+		t.Fatalf("expected restored post to be visible via GetPost, got %v", err)
+	}
+
+	if err := svc.DeletePost(ctx, p2.ID, authorID, "user"); err != nil {
+		t.Fatalf("DeletePost failed: %v", err)
+	}
+	if _, err := svc.RestorePost(ctx, p2.ID, adminID, "admin"); err != nil {
+		t.Fatalf("RestorePost as admin failed: %v", err)
+	}
+
+	if err := svc.HidePost(ctx, otherUserID, p1.ID); err != nil {
+		t.Fatalf("HidePost failed: %v", err)
+	}
+	feed, err := svc.GetFeed(ctx, otherUserID, 20, "")
+	if err != nil {
+		t.Fatalf("GetFeed failed: %v", err)
+	}
+	for _, item := range feed.Data {
+		if item.ID == p1.ID {
+			t.Fatalf("expected hidden post %s to be excluded from feed", p1.ID)
+		}
+	}
+
+	hiddenList, err := svc.GetHiddenPosts(ctx, otherUserID, 20, "")
+	if err != nil || len(hiddenList.Data) != 1 || hiddenList.Data[0].ID != p1.ID {
+		t.Fatalf("expected hidden post %s in GetHiddenPosts, got %+v err=%v", p1.ID, hiddenList.Data, err)
+	}
+
+	if err := svc.UnhidePost(ctx, otherUserID, p1.ID); err != nil {
+		t.Fatalf("UnhidePost failed: %v", err)
+	}
+	hiddenAfter, err := svc.GetHiddenPosts(ctx, otherUserID, 20, "")
+	if err != nil || len(hiddenAfter.Data) != 0 {
+		t.Fatalf("expected 0 hidden posts after UnhidePost, got %+v err=%v", hiddenAfter.Data, err)
 	}
 }
 
@@ -1578,7 +2058,6 @@ func TestCommentService_FullSuite(t *testing.T) {
 	}
 	repo.posts[postID] = post
 
-	// CreateComment
 	_, err := svc.CreateComment(ctx, userID, postID, "")
 	if !errors.Is(err, services.ErrValidation) {
 		t.Errorf("expected ErrValidation on empty comment body, got %v", err)
@@ -1597,7 +2076,6 @@ func TestCommentService_FullSuite(t *testing.T) {
 		t.Fatalf("failed CreateComment: %v", err)
 	}
 
-	// GetComments
 	cList, err := svc.GetComments(ctx, postID, 10, "")
 	if err != nil || len(cList.Data) == 0 {
 		t.Fatalf("failed GetComments: %v", err)
@@ -1611,7 +2089,6 @@ func TestCommentService_FullSuite(t *testing.T) {
 		t.Errorf("expected ErrValidation on bad comment cursor, got %v", err)
 	}
 
-	// DeleteComment
 	err = svc.DeleteComment(ctx, nonExistentCommentID, userID, "user")
 	if !errors.Is(err, services.ErrNotFound) {
 		t.Errorf("expected ErrNotFound on deleting nonexistent comment, got %v", err)
@@ -1620,7 +2097,6 @@ func TestCommentService_FullSuite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed DeleteComment: %v", err)
 	}
-	// Soft deleted comment should now return ErrNotFound
 	err = svc.DeleteComment(ctx, c.ID, userID, "user")
 	if !errors.Is(err, services.ErrNotFound) {
 		t.Errorf("expected ErrNotFound on already deleted comment, got %v", err)
@@ -1637,7 +2113,6 @@ func TestAssetService_FullSuite(t *testing.T) {
 	nonExistentAssetID := uuid.NewString()
 	expiredAssetID := uuid.NewString()
 
-	// CreateAsset (valid cases)
 	id1, url1, err := svc.CreateAsset(ctx, userID, "post_image", "image/jpeg", 2048)
 	if err != nil || id1 == "" || url1 == "" {
 		t.Fatalf("failed CreateAsset jpeg: %v", err)
@@ -1647,41 +2122,34 @@ func TestAssetService_FullSuite(t *testing.T) {
 		t.Fatalf("failed CreateAsset webp: %v", err)
 	}
 
-	// CompleteAsset
-	// Nonexistent asset
 	_, err = svc.CompleteAsset(ctx, nonExistentAssetID, userID, "user")
 	if !errors.Is(err, services.ErrNotFound) {
 		t.Errorf("expected ErrNotFound completing nonexistent asset, got %v", err)
 	}
 
-	// Storage object missing
 	_, err = svc.CompleteAsset(ctx, id1, userID, "user")
 	if !errors.Is(err, services.ErrValidation) {
 		t.Errorf("expected ErrValidation when storage object missing, got %v", err)
 	}
 
-	// Size mismatch in storage
 	asset1, _ := repo.GetAssetByID(ctx, id1)
-	store.objects[asset1.StorageKey] = 1000 // expected 2048
+	store.objects[asset1.StorageKey] = 1000
 	_, err = svc.CompleteAsset(ctx, id1, userID, "user")
 	if !errors.Is(err, services.ErrValidation) {
 		t.Errorf("expected ErrValidation on size mismatch, got %v", err)
 	}
 
-	// Valid completion
 	store.objects[asset1.StorageKey] = 2048
 	publicURL, err := svc.CompleteAsset(ctx, id1, userID, "user")
 	if err != nil || publicURL == "" {
 		t.Fatalf("failed valid CompleteAsset: %v", err)
 	}
 
-	// Already ready -> ErrAlreadyReady
 	_, err = svc.CompleteAsset(ctx, id1, userID, "user")
 	if !errors.Is(err, services.ErrAlreadyReady) {
 		t.Errorf("expected ErrAlreadyReady on already completed asset, got %v", err)
 	}
 
-	// CleanupExpiredAssets
 	expiredAsset, _ := repo.CreateAsset(ctx, expiredAssetID, userID, "post_image", "media", fmt.Sprintf("u/%s/expired.png", userID), "image/png", 500)
 	expiredAsset.UploadExpiresAt = time.Now().Add(-2 * time.Hour)
 	store.objects[expiredAsset.StorageKey] = 500
@@ -1689,6 +2157,32 @@ func TestAssetService_FullSuite(t *testing.T) {
 	count, err := svc.CleanupExpiredAssets(ctx)
 	if err != nil || count == 0 {
 		t.Fatalf("failed CleanupExpiredAssets: %v (count=%d)", err, count)
+	}
+
+	// Sign URL failure rolls back pending asset row and trailing slashes are normalized
+	failStore := newMockStorageClient()
+	failStore.signErr = errors.New("storage unreachable")
+	failSvc := services.NewAssetService(repo, failStore, "media", "https://storage.local///")
+	if _, _, err := failSvc.CreateAsset(ctx, userID, "avatar", "image/png", 1024); err == nil {
+		t.Fatal("expected error when CreateSignedUploadURL fails")
+	}
+	if len(repo.assets) != 2 {
+		t.Errorf("expected failed CreateAsset to clean up pending row, got %d assets", len(repo.assets))
+	}
+	normSvc := services.NewAssetService(repo, store, "media", "https://storage.local///")
+	normID, _, err := normSvc.CreateAsset(ctx, userID, "avatar", "image/png", 2048)
+	if err != nil {
+		t.Fatalf("normSvc.CreateAsset failed: %v", err)
+	}
+	normAsset, _ := repo.GetAssetByID(ctx, normID)
+	store.objects[normAsset.StorageKey] = 2048
+	normURL, err := normSvc.CompleteAsset(ctx, normID, userID, "user")
+	if err != nil {
+		t.Fatalf("normSvc.CompleteAsset failed: %v", err)
+	}
+	expectedPrefix := "https://storage.local/u/"
+	if !strings.HasPrefix(normURL, expectedPrefix) {
+		t.Errorf("expected normalized URL starting with %q, got %q", expectedPrefix, normURL)
 	}
 }
 
@@ -1707,20 +2201,17 @@ func TestSearchService_FullSuite(t *testing.T) {
 	}
 	svc := services.NewSearchService(repo, "https://storage.local")
 
-	// Search users
 	resU, err := svc.Search(ctx, "alice", "users", nil, 10, "")
 	if err != nil || resU == nil {
 		t.Fatalf("failed search users: %v", err)
 	}
 
-	// Search posts
 	resP, err := svc.Search(ctx, "content", "posts", nil, 10, "0")
 	if err != nil || resP == nil {
 		t.Fatalf("failed search posts: %v", err)
 	}
 
-	// Search comments
-	resC, err := svc.Search(ctx, "body", "comments", nil, 10, "MA==") // base64 "0"
+	resC, err := svc.Search(ctx, "body", "comments", nil, 10, "MA==")
 	if err != nil || resC == nil {
 		t.Fatalf("failed search comments: %v", err)
 	}
@@ -1750,7 +2241,6 @@ func TestAuthService_Logout(t *testing.T) {
 func TestServices_TargetedBranchCoverage(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. AssetService StartCleanupJob
 	t.Run("AssetService_StartCleanupJob", func(t *testing.T) {
 		repo := newFakeAssetRepo()
 		store := newMockStorageClient()
@@ -1762,56 +2252,47 @@ func TestServices_TargetedBranchCoverage(t *testing.T) {
 		cancel()
 	})
 
-	// 2. Auth VerifyCode for existing user vs new user
 	t.Run("AuthService_VerifyCode_ExistingAndNew", func(t *testing.T) {
 		cfg := testConfig()
 		repo := newFakeAuthRepo()
 		mockMail := mailer.NewMockMailer()
 		svc := services.NewAuthService(repo, mockMail, cfg)
 
-		// Create active code
 		email := "exist@example.com"
 		code := "123456"
 		codeHash := auth.HashOTP(code, cfg.OTPHMACKey)
 		_ = repo.CreateLoginCode(ctx, email, codeHash, time.Now().Add(10*time.Minute))
 
-		// Case A: New user (not in DB)
 		resNew, err := svc.VerifyCode(ctx, email, code, "test-agent")
 		if err != nil || !resNew.IsNewUser || resNew.SignupToken == "" {
 			t.Fatalf("failed new user verify code: %v", err)
 		}
 
-		// Re-create code and user
 		_ = repo.CreateLoginCode(ctx, email, codeHash, time.Now().Add(10*time.Minute))
 		_, _ = repo.CreateUser(ctx, "existuser", email, "Exist User", time.Date(1995, 1, 1, 0, 0, 0, 0, time.UTC), "user")
 
-		// Case B: Existing user
 		resExist, err := svc.VerifyCode(ctx, email, code, "test-agent")
 		if err != nil || resExist.IsNewUser || resExist.AccessToken == "" || resExist.RefreshToken == "" {
 			t.Fatalf("failed existing user verify code: %v", err)
 		}
 	})
 
-	// 3. PostService CreatePost Trigger Error & Pagination NextCursor
 	t.Run("PostService_TriggerError_And_Pagination", func(t *testing.T) {
 		repo := newFakePostRepo()
 		svc := services.NewPostService(repo, "https://storage.local")
 		authorID := uuid.NewString()
 
-		// Add 5 posts to test hasMore = true and nextCursor calculation
 		for i := 0; i < 5; i++ {
 			p, _ := repo.CreatePost(ctx, authorID, "Body", nil)
 			p.AuthorAvatarStorageKey = new(string)
 			*p.AuthorAvatarStorageKey = fmt.Sprintf("u/%s/avatar.png", authorID)
 		}
 
-		// Feed with limit 2 (hasMore = true)
 		feed, err := svc.GetFeed(ctx, authorID, 2, "")
 		if err != nil || !feed.Pagination.HasMore || feed.Pagination.NextCursor == nil {
 			t.Fatalf("expected hasMore and nextCursor on feed, got %+v", feed)
 		}
 
-		// UserPosts with limit 2 (hasMore = true)
 		repo.users[authorID] = &models.UserDetail{ID: authorID}
 		uPosts, err := svc.GetUserPosts(ctx, authorID, nil, 2, "")
 		if err != nil || !uPosts.Pagination.HasMore || uPosts.Pagination.NextCursor == nil {
@@ -1819,7 +2300,6 @@ func TestServices_TargetedBranchCoverage(t *testing.T) {
 		}
 	})
 
-	// 4. CommentService Pagination NextCursor & Avatar
 	t.Run("CommentService_Pagination_And_Avatar", func(t *testing.T) {
 		repo := newFakeCommentRepo()
 		svc := services.NewCommentService(repo, "https://storage.local")
@@ -1833,14 +2313,12 @@ func TestServices_TargetedBranchCoverage(t *testing.T) {
 			*c.AuthorAvatarStorageKey = fmt.Sprintf("u/%s/avatar.png", authorID)
 		}
 
-		// Limit 2 (hasMore = true)
 		cList, err := svc.GetComments(ctx, postID, 2, "")
 		if err != nil || !cList.Pagination.HasMore || cList.Pagination.NextCursor == nil {
 			t.Fatalf("expected hasMore and nextCursor on comments, got %+v", cList)
 		}
 	})
 
-	// 5. UserService Pagination NextCursor
 	t.Run("UserService_Pagination_NextCursor", func(t *testing.T) {
 		repo := newFakeUserRepo()
 		svc := services.NewUserService(repo, "https://storage.local")
@@ -1857,20 +2335,17 @@ func TestServices_TargetedBranchCoverage(t *testing.T) {
 			_, _ = repo.Follow(ctx, uid, targetID)
 		}
 
-		// Limit 2 followers (hasMore = true)
-		fList, err := svc.GetFollowers(ctx, targetID, 2, "")
+		fList, err := svc.GetFollowers(ctx, targetID, "", 2, "")
 		if err != nil || !fList.Pagination.HasMore || fList.Pagination.NextCursor == nil {
 			t.Fatalf("expected hasMore and nextCursor on followers, got %+v", fList)
 		}
 
-		// Limit 2 following (hasMore = true)
-		followingList, err := svc.GetFollowing(ctx, firstFollower, 1, "")
+		followingList, err := svc.GetFollowing(ctx, firstFollower, "", 1, "")
 		if err != nil || followingList == nil {
 			t.Fatalf("failed GetFollowing: %v", err)
 		}
 	})
 
-	// 6. SearchService Pagination NextCursor
 	t.Run("SearchService_Pagination_NextCursor", func(t *testing.T) {
 		repo := &FakeSearchRepo{
 			users: []*models.UserDetail{
@@ -1891,26 +2366,22 @@ func TestServices_TargetedBranchCoverage(t *testing.T) {
 		}
 		svc := services.NewSearchService(repo, "https://storage.local")
 
-		// Users limit 2 (hasMore = true)
 		sU, err := svc.Search(ctx, "u", "users", nil, 2, "0")
 		if err != nil || !sU.Pagination.HasMore || sU.Pagination.NextCursor == nil {
 			t.Fatalf("expected nextCursor on users search, got %+v", sU)
 		}
 
-		// Posts limit 2 (hasMore = true)
 		sP, err := svc.Search(ctx, "p", "posts", nil, 2, "0")
 		if err != nil || !sP.Pagination.HasMore || sP.Pagination.NextCursor == nil {
 			t.Fatalf("expected nextCursor on posts search, got %+v", sP)
 		}
 
-		// Comments limit 2 (hasMore = true)
 		sC, err := svc.Search(ctx, "c", "comments", nil, 2, "0")
 		if err != nil || !sC.Pagination.HasMore || sC.Pagination.NextCursor == nil {
 			t.Fatalf("expected nextCursor on comments search, got %+v", sC)
 		}
 	})
 
-	// 7. SearchService backed by Elasticsearch client
 	t.Run("SearchService_WithElasticsearch", func(t *testing.T) {
 		esServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -2078,7 +2549,6 @@ func TestAuthService_RestoreAccount_Unit(t *testing.T) {
 		delTime := time.Now().Add(-2 * time.Hour)
 		u.DeletedAt = &delTime
 
-		// Request OTP and verify via VerifyCode -> ErrAccountDeleted
 		if err := svc.RequestCode(ctx, email); err != nil {
 			t.Fatalf("RequestCode failed: %v", err)
 		}
@@ -2087,7 +2557,6 @@ func TestAuthService_RestoreAccount_Unit(t *testing.T) {
 			t.Fatalf("expected ErrAccountDeleted on VerifyCode, got %v", err)
 		}
 
-		// Wrong OTP on RestoreAccount -> ErrInvalidCredentials & increments attempts
 		repo.codes = make(map[string]*models.LoginCode)
 		if err := svc.RequestCode(ctx, email); err != nil {
 			t.Fatalf("RequestCode failed: %v", err)
@@ -2096,7 +2565,6 @@ func TestAuthService_RestoreAccount_Unit(t *testing.T) {
 			t.Fatalf("expected ErrInvalidCredentials for wrong code, got %v", err)
 		}
 
-		// Valid OTP on RestoreAccount -> restores account and issues tokens
 		code2 := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
 		res, err := svc.RestoreAccount(ctx, email, code2, "ua")
 		if err != nil {
@@ -2118,7 +2586,6 @@ func TestAuthService_RestoreAccount_Unit(t *testing.T) {
 		mockMail := mailer.NewMockMailer()
 		svc := services.NewAuthService(repo, mockMail, cfg)
 
-		// Active user continues workflow as login
 		email := "active@example.com"
 		_, _ = repo.CreateUser(ctx, "activeuser", email, "Active", time.Date(1995, 2, 2, 0, 0, 0, 0, time.UTC), "user")
 		_ = svc.RequestCode(ctx, email)
@@ -2128,7 +2595,6 @@ func TestAuthService_RestoreAccount_Unit(t *testing.T) {
 			t.Fatalf("expected active user RestoreAccount to succeed as login, got res=%+v err=%v", res, err)
 		}
 
-		// Non-existent / purged email -> ErrNotFound
 		missingEmail := "missing@example.com"
 		_ = svc.RequestCode(ctx, missingEmail)
 		codeMissing := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
@@ -2136,12 +2602,10 @@ func TestAuthService_RestoreAccount_Unit(t *testing.T) {
 			t.Fatalf("expected ErrNotFound for missing user on RestoreAccount, got %v", err)
 		}
 
-		// No active code -> ErrInvalidCredentials
 		if _, err := svc.RestoreAccount(ctx, missingEmail, codeMissing, "ua"); !errors.Is(err, services.ErrInvalidCredentials) {
 			t.Fatalf("expected ErrInvalidCredentials for consumed code, got %v", err)
 		}
 
-		// Too many attempts -> ErrTooManyAttempts
 		_ = svc.RequestCode(ctx, email)
 		for _, c := range repo.codes {
 			if c.ConsumedAt == nil {
@@ -2163,7 +2627,6 @@ func TestAuthService_RestoreAccount_Unit(t *testing.T) {
 		delTime := time.Now().Add(-1 * time.Hour)
 		u.DeletedAt = &delTime
 
-		// 1. FindUserByEmail generic DB error
 		_ = svc.RequestCode(ctx, email)
 		code := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
 		repo.findByEmailErr = errors.New("db select error")
@@ -2172,7 +2635,6 @@ func TestAuthService_RestoreAccount_Unit(t *testing.T) {
 		}
 		repo.findByEmailErr = nil
 
-		// 2. RestoreUser returns ErrNotFound
 		repo.codes = make(map[string]*models.LoginCode)
 		_ = svc.RequestCode(ctx, email)
 		code2 := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
@@ -2181,7 +2643,6 @@ func TestAuthService_RestoreAccount_Unit(t *testing.T) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
 		}
 
-		// 3. RestoreUser generic DB error
 		repo.codes = make(map[string]*models.LoginCode)
 		_ = svc.RequestCode(ctx, email)
 		code3 := extractOTP(mockMail.SentMessages[len(mockMail.SentMessages)-1].Body)
@@ -2238,12 +2699,10 @@ func TestUserService_DeleteMeAndCleanup_Unit(t *testing.T) {
 			t.Fatalf("expected ES DeleteUser for %s, got %v", uid, indexer.deletedUsers)
 		}
 
-		// Second DeleteMe -> ErrNotFound
 		if err := svc.DeleteMe(ctx, uid); !errors.Is(err, services.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound on second DeleteMe, got %v", err)
 		}
 
-		// Generic repo error propagation
 		repo.softDelErr = errors.New("db failure")
 		if err := svc.DeleteMe(ctx, uid); err == nil || !strings.Contains(err.Error(), "db failure") {
 			t.Fatalf("expected db failure error, got %v", err)
@@ -2273,7 +2732,7 @@ func TestUserService_DeleteMeAndCleanup_Unit(t *testing.T) {
 			},
 		}
 
-		count, err := svc.CleanupDeletedUsers(ctx, 0) // defaults to 24h
+		count, err := svc.CleanupDeletedUsers(ctx, 0)
 		if err != nil {
 			t.Fatalf("CleanupDeletedUsers failed: %v", err)
 		}
@@ -2288,7 +2747,6 @@ func TestUserService_DeleteMeAndCleanup_Unit(t *testing.T) {
 				indexer.deletedUsers, indexer.deletedPosts, indexer.deletedComments)
 		}
 
-		// Storage error is logged best-effort and does not fail cleanup
 		storageClient.deleteErr = errors.New("storage down")
 		repo.purgeQueue = []*models.PurgeUsersResult{
 			{
@@ -2302,7 +2760,6 @@ func TestUserService_DeleteMeAndCleanup_Unit(t *testing.T) {
 			t.Fatalf("expected cleanup to succeed despite storage error, got count=%d err=%v", count, err)
 		}
 
-		// Repo error propagation
 		repo.purgeErr = errors.New("purge boom")
 		if _, err := svc.CleanupDeletedUsers(ctx, 24*time.Hour); err == nil || !strings.Contains(err.Error(), "purge boom") {
 			t.Fatalf("expected purge boom error, got %v", err)
@@ -2341,7 +2798,6 @@ func TestUserService_DeleteMeAndCleanup_Unit(t *testing.T) {
 		}
 		cancel()
 
-		// Also cover default interval/retention & error branch
 		errRepo := newFakeUserRepo()
 		errRepo.purgeErr = errors.New("scheduled error")
 		errSvc := services.NewUserService(errRepo, "https://storage.local")
@@ -2359,4 +2815,197 @@ func TestUserService_DeleteMeAndCleanup_Unit(t *testing.T) {
 		}
 		errCancel()
 	})
+}
+
+func TestUserService_BlocksFeedbackAndHistory(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeUserRepo()
+	aliceID := uuid.NewString()
+	bobID := uuid.NewString()
+	charlieID := uuid.NewString()
+
+	repo.users[aliceID] = &models.UserDetail{ID: aliceID, Username: "alice", DisplayName: "Alice", Role: "user", CreatedAt: time.Now()}
+	repo.users[bobID] = &models.UserDetail{ID: bobID, Username: "bob", DisplayName: "Bob", Role: "user", CreatedAt: time.Now()}
+	repo.users[charlieID] = &models.UserDetail{ID: charlieID, Username: "charlie", DisplayName: "Charlie", Role: "user", CreatedAt: time.Now()}
+
+	svc := services.NewUserService(repo, "https://storage.local")
+
+	// Self-block rejected
+	if _, err := svc.BlockUser(ctx, aliceID, aliceID); !errors.Is(err, services.ErrValidation) {
+		t.Fatalf("expected ErrValidation on self-block, got %v", err)
+	}
+	// Missing target returns ErrNotFound
+	if _, err := svc.BlockUser(ctx, aliceID, uuid.NewString()); !errors.Is(err, services.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound blocking missing user, got %v", err)
+	}
+
+	// Idempotent block
+	res, err := svc.BlockUser(ctx, aliceID, bobID)
+	if err != nil || !res.Blocked {
+		t.Fatalf("BlockUser failed: res=%+v err=%v", res, err)
+	}
+	res, err = svc.BlockUser(ctx, aliceID, bobID)
+	if err != nil || !res.Blocked {
+		t.Fatalf("idempotent BlockUser failed: res=%+v err=%v", res, err)
+	}
+
+	// List blocked users
+	list, err := svc.GetBlockedUsers(ctx, aliceID, 10, "")
+	if err != nil || len(list.Data) != 1 || list.Data[0].ID != bobID {
+		t.Fatalf("expected [bob] in blocked users, got %+v err=%v", list, err)
+	}
+
+	// Unblock user
+	unblockRes, err := svc.UnblockUser(ctx, aliceID, bobID)
+	if err != nil || unblockRes.Blocked {
+		t.Fatalf("UnblockUser failed: res=%+v err=%v", unblockRes, err)
+	}
+	listAfter, err := svc.GetBlockedUsers(ctx, aliceID, 10, "")
+	if err != nil || len(listAfter.Data) != 0 {
+		t.Fatalf("expected empty blocked users after unblock, got %+v err=%v", listAfter, err)
+	}
+
+	// Feedback: anonymous + authenticated
+	guestFB, err := svc.SubmitFeedback(ctx, nil, " bug ", " Something broke ")
+	if err != nil || guestFB.UserID != nil || guestFB.Category != "bug" || guestFB.Message != "Something broke" {
+		t.Fatalf("unexpected guest feedback: %+v err=%v", guestFB, err)
+	}
+	authedFB, err := svc.SubmitFeedback(ctx, &aliceID, "feature", "Add dark mode")
+	if err != nil || authedFB.UserID == nil || *authedFB.UserID != aliceID {
+		t.Fatalf("unexpected authed feedback: %+v err=%v", authedFB, err)
+	}
+
+	// History enum validation & listing/clearing
+	if models.HistoryAction("follow").IsValid() {
+		t.Fatalf("expected 'follow' to be an invalid HistoryAction")
+	}
+	for _, valid := range []models.HistoryAction{models.HistoryActionLike, models.HistoryActionComment, models.HistoryActionRepost} {
+		if !valid.IsValid() {
+			t.Fatalf("expected %q to be valid HistoryAction", valid)
+		}
+	}
+
+	postType := "post"
+	entityID := uuid.NewString()
+	if _, err := repo.AddHistory(ctx, aliceID, models.HistoryAction("invalid"), &postType, &entityID, nil); err == nil {
+		t.Fatalf("expected AddHistory to reject invalid action")
+	}
+	if _, err := repo.AddHistory(ctx, aliceID, models.HistoryActionLike, &postType, &entityID, map[string]any{"postId": entityID}); err != nil {
+		t.Fatalf("AddHistory like failed: %v", err)
+	}
+	if _, err := repo.AddHistory(ctx, bobID, models.HistoryActionLike, &postType, &entityID, nil); err != nil {
+		t.Fatalf("AddHistory bob failed: %v", err)
+	}
+
+	hist, err := svc.GetHistory(ctx, aliceID, 20, "")
+	if err != nil || len(hist.Data) != 1 || hist.Data[0].Action != "like" {
+		t.Fatalf("expected 1 history item for alice, got %+v err=%v", hist, err)
+	}
+	if err := svc.ClearHistory(ctx, aliceID); err != nil {
+		t.Fatalf("ClearHistory failed: %v", err)
+	}
+	histAfter, err := svc.GetHistory(ctx, aliceID, 20, "")
+	if err != nil || len(histAfter.Data) != 0 {
+		t.Fatalf("expected 0 history items for alice after clear, got %+v err=%v", histAfter, err)
+	}
+	bobHist, err := svc.GetHistory(ctx, bobID, 20, "")
+	if err != nil || len(bobHist.Data) != 1 {
+		t.Fatalf("expected bob's history to remain untouched, got %+v err=%v", bobHist, err)
+	}
+}
+
+func TestPostAndCommentService_HistoryTrackingAndReposts(t *testing.T) {
+	ctx := context.Background()
+	postRepo := newFakePostRepo()
+	commentRepo := newFakeCommentRepo()
+	postSvc := services.NewPostService(postRepo, "https://storage.local")
+	commentSvc := services.NewCommentService(commentRepo, "https://storage.local")
+
+	authorID := uuid.NewString()
+	actorID := uuid.NewString()
+	orig, err := postSvc.CreatePost(ctx, authorID, "Original post", nil)
+	if err != nil {
+		t.Fatalf("CreatePost failed: %v", err)
+	}
+	commentRepo.posts[orig.ID] = postRepo.posts[orig.ID]
+
+	// 1. Like adds 'like' history once; duplicate Like does not duplicate history; Unlike removes it
+	if _, err := postSvc.LikePost(ctx, actorID, orig.ID); err != nil {
+		t.Fatalf("LikePost failed: %v", err)
+	}
+	if _, err := postSvc.LikePost(ctx, actorID, orig.ID); err != nil {
+		t.Fatalf("duplicate LikePost failed: %v", err)
+	}
+	if len(postRepo.history) != 1 || postRepo.history[0].Action != models.HistoryActionLike {
+		t.Fatalf("expected 1 'like' history record, got %+v", postRepo.history)
+	}
+	if _, err := postSvc.UnlikePost(ctx, actorID, orig.ID); err != nil {
+		t.Fatalf("UnlikePost failed: %v", err)
+	}
+	if len(postRepo.history) != 0 {
+		t.Fatalf("expected 'like' history to be removed on UnlikePost, got %+v", postRepo.history)
+	}
+
+	// 2. Comment adds 'comment' history; deleting comment removes author's 'comment' history (even when admin deletes)
+	cmt, err := commentSvc.CreateComment(ctx, actorID, orig.ID, "Nice post!")
+	if err != nil {
+		t.Fatalf("CreateComment failed: %v", err)
+	}
+	if len(commentRepo.history) != 1 || commentRepo.history[0].Action != models.HistoryActionComment || *commentRepo.history[0].EntityID != cmt.ID {
+		t.Fatalf("expected 1 'comment' history record, got %+v", commentRepo.history)
+	}
+	adminID := uuid.NewString()
+	if err := commentSvc.DeleteComment(ctx, cmt.ID, adminID, "admin"); err != nil {
+		t.Fatalf("DeleteComment as admin failed: %v", err)
+	}
+	if len(commentRepo.history) != 0 {
+		t.Fatalf("expected 'comment' history removed on DeleteComment, got %+v", commentRepo.history)
+	}
+
+	// 3. Repost creates a new post with RepostedFromPostID, increments ShareCount, and tracks 'repost' history
+	repost1, err := postSvc.RepostPost(ctx, actorID, orig.ID, "", nil)
+	if err != nil {
+		t.Fatalf("RepostPost failed: %v", err)
+	}
+	if repost1.RepostedFromPostID == nil || *repost1.RepostedFromPostID != orig.ID {
+		t.Fatalf("expected repostedFromPostId=%s, got %v", orig.ID, repost1.RepostedFromPostID)
+	}
+	if repost1.RepostedFromPost == nil || repost1.RepostedFromPost.ID != orig.ID {
+		t.Fatalf("expected hydrated RepostedFromPost, got %+v", repost1.RepostedFromPost)
+	}
+	if postRepo.posts[orig.ID].ShareCount != 1 {
+		t.Fatalf("expected original post shareCount=1, got %d", postRepo.posts[orig.ID].ShareCount)
+	}
+	if len(postRepo.history) != 1 || postRepo.history[0].Action != models.HistoryActionRepost || *postRepo.history[0].EntityID != repost1.ID {
+		t.Fatalf("expected 1 'repost' history record, got %+v", postRepo.history)
+	}
+
+	// DeletePost on repost removes 'repost' history & decrements ShareCount
+	if err := postSvc.DeletePost(ctx, repost1.ID, actorID, "user"); err != nil {
+		t.Fatalf("DeletePost on repost failed: %v", err)
+	}
+	if len(postRepo.history) != 0 {
+		t.Fatalf("expected 'repost' history removed on DeletePost, got %+v", postRepo.history)
+	}
+	if postRepo.posts[orig.ID].ShareCount != 0 {
+		t.Fatalf("expected original post shareCount=0 after repost delete, got %d", postRepo.posts[orig.ID].ShareCount)
+	}
+
+	// DeleteRepost removes user's repost(s) of original post and removes 'repost' history
+	repost2, err := postSvc.RepostPost(ctx, actorID, orig.ID, "Quote!", nil)
+	if err != nil {
+		t.Fatalf("second RepostPost failed: %v", err)
+	}
+	if len(postRepo.history) != 1 || postRepo.posts[orig.ID].ShareCount != 1 {
+		t.Fatalf("expected 1 repost history and shareCount=1")
+	}
+	if err := postSvc.DeleteRepost(ctx, actorID, orig.ID); err != nil {
+		t.Fatalf("DeleteRepost failed: %v", err)
+	}
+	if len(postRepo.history) != 0 || postRepo.posts[orig.ID].ShareCount != 0 {
+		t.Fatalf("expected 0 repost history and shareCount=0 after DeleteRepost, got hist=%d share=%d", len(postRepo.history), postRepo.posts[orig.ID].ShareCount)
+	}
+	if _, err := postSvc.GetPost(ctx, repost2.ID, nil); !errors.Is(err, services.ErrNotFound) {
+		t.Fatalf("expected deleted repost2 to return ErrNotFound, got %v", err)
+	}
 }

@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/middleware"
@@ -19,6 +20,12 @@ func NewPostController(postService *services.PostService) *PostController {
 }
 
 type CreatePostRequest struct {
+	Body               string   `json:"body"`
+	AssetIDs           []string `json:"assetIds"`
+	RepostedFromPostID *string  `json:"repostedFromPostId"`
+}
+
+type RepostRequest struct {
 	Body     string   `json:"body"`
 	AssetIDs []string `json:"assetIds"`
 }
@@ -41,13 +48,72 @@ func (c *PostController) CreatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := c.postService.CreatePost(r.Context(), userID, req.Body, req.AssetIDs)
+	var res *views.PostResponse
+	var err error
+	if req.RepostedFromPostID != nil && *req.RepostedFromPostID != "" {
+		res, err = c.postService.RepostPost(r.Context(), userID, *req.RepostedFromPostID, req.Body, req.AssetIDs)
+	} else {
+		res, err = c.postService.CreatePost(r.Context(), userID, req.Body, req.AssetIDs)
+	}
 	if err != nil {
 		handleServiceError(w, r, err)
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, res)
+}
+
+// RepostPost handles POST /posts/{id}/repost
+func (c *PostController) RepostPost(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r.Context())
+	if userID == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+
+	postID := mux.Vars(r)["id"]
+	if postID == "" {
+		views.WriteProblem(w, r, http.StatusBadRequest, "Post ID parameter is required.")
+		return
+	}
+
+	var req RepostRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+			views.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON request body.")
+			return
+		}
+	}
+
+	res, err := c.postService.RepostPost(r.Context(), userID, postID, req.Body, req.AssetIDs)
+	if err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, res)
+}
+
+// DeleteRepost handles DELETE /posts/{id}/repost
+func (c *PostController) DeleteRepost(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r.Context())
+	if userID == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+
+	postID := mux.Vars(r)["id"]
+	if postID == "" {
+		views.WriteProblem(w, r, http.StatusBadRequest, "Post ID parameter is required.")
+		return
+	}
+
+	if err := c.postService.DeleteRepost(r.Context(), userID, postID); err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // GetPost handles GET /posts/{id}
@@ -123,6 +189,114 @@ func (c *PostController) DeletePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// GetDeletedPosts handles GET /me/deleted-posts
+func (c *PostController) GetDeletedPosts(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r.Context())
+	if userID == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+
+	limit := parseLimit(r, 20, 50)
+	cursor := r.URL.Query().Get("cursor")
+
+	res, err := c.postService.GetDeletedPosts(r.Context(), userID, limit, cursor)
+	if err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
+}
+
+// RestorePost handles POST /posts/{id}/restore
+func (c *PostController) RestorePost(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r.Context())
+	role := middleware.GetRole(r.Context())
+	if userID == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+
+	postID := mux.Vars(r)["id"]
+	if postID == "" {
+		views.WriteProblem(w, r, http.StatusBadRequest, "Post ID parameter is required.")
+		return
+	}
+
+	res, err := c.postService.RestorePost(r.Context(), postID, userID, role)
+	if err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
+}
+
+// HidePost handles POST /posts/{id}/hide
+func (c *PostController) HidePost(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r.Context())
+	if userID == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+
+	postID := mux.Vars(r)["id"]
+	if postID == "" {
+		views.WriteProblem(w, r, http.StatusBadRequest, "Post ID parameter is required.")
+		return
+	}
+
+	if err := c.postService.HidePost(r.Context(), userID, postID); err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// UnhidePost handles DELETE /posts/{id}/hide
+func (c *PostController) UnhidePost(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r.Context())
+	if userID == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+
+	postID := mux.Vars(r)["id"]
+	if postID == "" {
+		views.WriteProblem(w, r, http.StatusBadRequest, "Post ID parameter is required.")
+		return
+	}
+
+	if err := c.postService.UnhidePost(r.Context(), userID, postID); err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// GetHiddenPosts handles GET /me/hidden-posts
+func (c *PostController) GetHiddenPosts(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r.Context())
+	if userID == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+
+	limit := parseLimit(r, 20, 50)
+	cursor := r.URL.Query().Get("cursor")
+
+	res, err := c.postService.GetHiddenPosts(r.Context(), userID, limit, cursor)
+	if err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
 }
 
 // GetFeed handles GET /feed

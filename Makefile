@@ -20,8 +20,8 @@ test: test-unit ## Run default test suite
 test-unit: ## Run unit tests (excluding e2e)
 	go test $$(go list ./... | grep -v '/tests/e2e') -v
 
-test-e2e: ## Run end-to-end tests (requires Docker for testcontainers)
-	go test ./tests/e2e/... -v
+test-e2e: ## Run end-to-end tests (requires PostgreSQL via TEST_DATABASE_URL or DATABASE_URL)
+	go test -tags=e2e ./tests/e2e/... -v
 
 fmt: ## Format Go code
 	gofmt -s -w .
