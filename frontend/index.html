@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#F5F2EB" />
+    <meta name="description" content="Spill is a social space for your point of view." />
+    <link rel="icon" type="image/png" href="/spill-icon.png" />
+    <title>Spill — say what you mean</title>
+    <script>
+      (() => {
+        const storageKey = 'spill-theme'
+        const root = document.documentElement
+        let preference = 'system'
+        try {
+          const stored = window.localStorage.getItem(storageKey)
+          if (stored === 'system' || stored === 'light' || stored === 'dark') preference = stored
+        } catch {
+          root.dataset.themeStorageUnavailable = 'true'
+        }
+
+        const systemPrefersDark = typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-color-scheme: dark)').matches
+        const theme = preference === 'system'
+          ? systemPrefersDark ? 'dark' : 'light'
+          : preference
+        root.dataset.theme = theme
+        root.dataset.themePreference = preference
+        root.style.colorScheme = theme
+
+        const themeColor = document.querySelector('meta[name="theme-color"]')
+        if (themeColor) themeColor.setAttribute('content', theme === 'dark' ? '#191A17' : '#F5F2EB')
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
