@@ -191,3 +191,74 @@ func TestDocsAndLocalStorageRoutes(t *testing.T) {
 		t.Fatalf("GET /uploads/media/%s: expected 200 with %d bytes, got %d (%d bytes)", key, len(payload), getRR.Code, getRR.Body.Len())
 	}
 }
+
+func TestUserModerationFeedbackHistoryAndRepostRoutes_AuthAndValidation(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	userSvc := services.NewUserService(nil, "https://storage.local")
+	postSvc := services.NewPostService(nil, "https://storage.local")
+	r := SetupRouter(RouterConfig{
+		UserController: controllers.NewUserController(userSvc),
+		PostController: controllers.NewPostController(postSvc),
+		JWTSecret:      secret,
+	})
+
+	// Unauthenticated protected endpoints must return 401 on both root and /api/v1
+	protected := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPut, "/users/550e8400-e29b-41d4-a716-446655440000/block"},
+		{http.MethodDelete, "/users/550e8400-e29b-41d4-a716-446655440000/block"},
+		{http.MethodGet, "/me/blocks"},
+		{http.MethodGet, "/me/history"},
+		{http.MethodDelete, "/me/history"},
+		{http.MethodPost, "/posts/550e8400-e29b-41d4-a716-446655440000/repost"},
+		{http.MethodDelete, "/posts/550e8400-e29b-41d4-a716-446655440000/repost"},
+	}
+	for _, ep := range protected {
+		for _, prefix := range []string{"", "/api/v1"} {
+			req := httptest.NewRequest(ep.method, prefix+ep.path, nil)
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, req)
+			if rr.Code != http.StatusUnauthorized {
+				t.Errorf("%s %s: expected 401, got %d", ep.method, prefix+ep.path, rr.Code)
+			}
+		}
+	}
+
+	// POST /feedback allows guest access; rejects malformed JSON (400) and invalid payload (422)
+	for _, prefix := range []string{"", "/api/v1"} {
+		badJSONReq := httptest.NewRequest(http.MethodPost, prefix+"/feedback", bytes.NewBufferString(`{"category":`))
+		badJSONRR := httptest.NewRecorder()
+		r.ServeHTTP(badJSONRR, badJSONReq)
+		if badJSONRR.Code != http.StatusBadRequest {
+			t.Errorf("POST %s/feedback malformed JSON: expected 400, got %d", prefix, badJSONRR.Code)
+		}
+
+		emptyReq := httptest.NewRequest(http.MethodPost, prefix+"/feedback", bytes.NewBufferString(`{"category":"   ","message":"hi"}`))
+		emptyRR := httptest.NewRecorder()
+		r.ServeHTTP(emptyRR, emptyReq)
+		if emptyRR.Code != http.StatusUnprocessableEntity {
+			t.Errorf("POST %s/feedback empty category: expected 422, got %d", prefix, emptyRR.Code)
+		}
+	}
+
+	// Allow header on TRACE
+	for _, tc := range []struct {
+		path  string
+		allow string
+	}{
+		{"/users/550e8400-e29b-41d4-a716-446655440000/block", "PUT, DELETE"},
+		{"/me/blocks", "GET"},
+		{"/me/history", "GET, DELETE"},
+		{"/feedback", "POST"},
+		{"/posts/550e8400-e29b-41d4-a716-446655440000/repost", "POST, DELETE"},
+	} {
+		req := httptest.NewRequest(http.MethodTrace, tc.path, nil)
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != tc.allow {
+			t.Errorf("TRACE %s: expected 405 Allow=%q, got %d Allow=%q", tc.path, tc.allow, rr.Code, rr.Header().Get("Allow"))
+		}
+	}
+}

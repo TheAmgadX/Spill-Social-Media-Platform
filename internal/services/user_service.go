@@ -22,6 +22,12 @@ type UserRepository interface {
 	Unfollow(ctx context.Context, followerID, followeeID string) (bool, error)
 	GetFollowers(ctx context.Context, followeeID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
 	GetFollowing(ctx context.Context, followerID, currentUserID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
+	BlockUser(ctx context.Context, blockerID, blockedID string) (bool, error)
+	UnblockUser(ctx context.Context, blockerID, blockedID string) (bool, error)
+	GetBlockedUsers(ctx context.Context, blockerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error)
+	CreateFeedback(ctx context.Context, userID *string, category, message string) (*models.FeedbackItem, error)
+	GetUserHistory(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.HistoryItem, error)
+	ClearUserHistory(ctx context.Context, userID string) (int64, error)
 }
 
 type UserService struct {
@@ -457,4 +463,175 @@ func (s *UserService) StartCleanupJob(ctx context.Context, interval, retention t
 			}
 		}
 	}()
+}
+
+// BlockUser idempotently blocks targetUserID on behalf of currentUserID.
+func (s *UserService) BlockUser(ctx context.Context, currentUserID, targetUserID string) (*views.BlockStateResponse, error) {
+	cleanUserID, cleanTargetID, err := ValidateBlockUser(currentUserID, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.repo.GetUserByID(ctx, cleanTargetID); err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if _, err := s.repo.BlockUser(ctx, cleanUserID, cleanTargetID); err != nil {
+		return nil, err
+	}
+	return &views.BlockStateResponse{Blocked: true}, nil
+}
+
+// UnblockUser idempotently unblocks targetUserID on behalf of currentUserID.
+func (s *UserService) UnblockUser(ctx context.Context, currentUserID, targetUserID string) (*views.BlockStateResponse, error) {
+	cleanUserID, cleanTargetID, err := ValidateUnblockUser(currentUserID, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.repo.GetUserByID(ctx, cleanTargetID); err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if _, err := s.repo.UnblockUser(ctx, cleanUserID, cleanTargetID); err != nil {
+		return nil, err
+	}
+	return &views.BlockStateResponse{Blocked: false}, nil
+}
+
+// GetBlockedUsers returns keyset-paginated users blocked by currentUserID.
+func (s *UserService) GetBlockedUsers(ctx context.Context, currentUserID string, limit int, cursorStr string) (*views.BlockedUsersListResponse, error) {
+	cleanUserID, cleanLimit, cursorTime, cursorID, err := ValidateUserListPagination(currentUserID, limit, cursorStr)
+	if err != nil {
+		return nil, err
+	}
+
+	users, err := s.repo.GetBlockedUsers(ctx, cleanUserID, cleanLimit+1, cursorTime, cursorID)
+	if err != nil {
+		return nil, err
+	}
+
+	hasMore := len(users) > cleanLimit
+	if hasMore {
+		users = users[:cleanLimit]
+	}
+
+	data := make([]views.BlockedUserItem, 0, len(users))
+	for _, u := range users {
+		blockedAt := u.CreatedAt.Format(time.RFC3339)
+		if u.EdgeCreatedAt != nil {
+			blockedAt = u.EdgeCreatedAt.Format(time.RFC3339)
+		}
+		data = append(data, views.BlockedUserItem{
+			ID:          u.ID,
+			Username:    u.Username,
+			DisplayName: u.DisplayName,
+			Bio:         u.Bio,
+			AvatarURL:   s.AssetURL(u.AvatarStorageKey),
+			BlockedAt:   blockedAt,
+		})
+	}
+
+	var nextCursor *string
+	if hasMore && len(users) > 0 {
+		last := users[len(users)-1]
+		edgeTime := last.CreatedAt
+		if last.EdgeCreatedAt != nil {
+			edgeTime = *last.EdgeCreatedAt
+		}
+		c := views.EncodeCursor(edgeTime, last.ID)
+		nextCursor = &c
+	}
+
+	return &views.BlockedUsersListResponse{
+		Data: data,
+		Pagination: views.PaginationMeta{
+			NextCursor: nextCursor,
+			Limit:      cleanLimit,
+			HasMore:    hasMore,
+		},
+	}, nil
+}
+
+// SubmitFeedback records user (or anonymous) feedback.
+func (s *UserService) SubmitFeedback(ctx context.Context, userID *string, category, message string) (*views.FeedbackResponse, error) {
+	cleanUserID, cat, msg, err := ValidateSubmitFeedback(userID, category, message)
+	if err != nil {
+		return nil, err
+	}
+
+	item, err := s.repo.CreateFeedback(ctx, cleanUserID, cat, msg)
+	if err != nil {
+		return nil, err
+	}
+
+	return &views.FeedbackResponse{
+		ID:        item.ID,
+		UserID:    item.UserID,
+		Category:  item.Category,
+		Message:   item.Message,
+		CreatedAt: item.CreatedAt.Format(time.RFC3339),
+	}, nil
+}
+
+// GetHistory returns keyset-paginated activity history for userID.
+func (s *UserService) GetHistory(ctx context.Context, userID string, limit int, cursorStr string) (*views.HistoryListResponse, error) {
+	cleanUserID, cleanLimit, cursorTime, cursorID, err := ValidateUserListPagination(userID, limit, cursorStr)
+	if err != nil {
+		return nil, err
+	}
+
+	entries, err := s.repo.GetUserHistory(ctx, cleanUserID, cleanLimit+1, cursorTime, cursorID)
+	if err != nil {
+		return nil, err
+	}
+
+	hasMore := len(entries) > cleanLimit
+	if hasMore {
+		entries = entries[:cleanLimit]
+	}
+
+	data := make([]views.HistoryEntryView, 0, len(entries))
+	for _, e := range entries {
+		meta := e.Metadata
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		data = append(data, views.HistoryEntryView{
+			ID:         e.ID,
+			Action:     string(e.Action),
+			EntityType: e.EntityType,
+			EntityID:   e.EntityID,
+			Metadata:   meta,
+			CreatedAt:  e.CreatedAt.Format(time.RFC3339),
+		})
+	}
+
+	var nextCursor *string
+	if hasMore && len(entries) > 0 {
+		last := entries[len(entries)-1]
+		c := views.EncodeCursor(last.CreatedAt, last.ID)
+		nextCursor = &c
+	}
+
+	return &views.HistoryListResponse{
+		Data: data,
+		Pagination: views.PaginationMeta{
+			NextCursor: nextCursor,
+			Limit:      cleanLimit,
+			HasMore:    hasMore,
+		},
+	}, nil
+}
+
+// ClearHistory deletes all activity history records for userID without modifying underlying actions.
+func (s *UserService) ClearHistory(ctx context.Context, userID string) error {
+	cleanUserID, err := ValidateGetMe(userID)
+	if err != nil {
+		return err
+	}
+	_, err = s.repo.ClearUserHistory(ctx, cleanUserID)
+	return err
 }

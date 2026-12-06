@@ -246,6 +246,9 @@ type FakeUserRepo struct {
 	mu          sync.Mutex
 	users       map[string]*models.UserDetail
 	followers   map[string]map[string]time.Time // followeeID -> followerID -> createdAt
+	blocks      map[string]map[string]time.Time // blockerID -> blockedID -> createdAt
+	feedbacks   []*models.FeedbackItem
+	history     []*models.HistoryItem
 	purgedCalls int
 	purgeQueue  []*models.PurgeUsersResult
 	purgeErr    error
@@ -256,6 +259,7 @@ func newFakeUserRepo() *FakeUserRepo {
 	return &FakeUserRepo{
 		users:     make(map[string]*models.UserDetail),
 		followers: make(map[string]map[string]time.Time),
+		blocks:    make(map[string]map[string]time.Time),
 	}
 }
 
@@ -452,13 +456,163 @@ func (f *FakeUserRepo) PurgeDeletedUsers(ctx context.Context, cutoff time.Time, 
 	return res, nil
 }
 
+func (f *FakeUserRepo) BlockUser(ctx context.Context, blockerID, blockedID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if blockerID == blockedID {
+		return false, fmt.Errorf("cannot block yourself")
+	}
+	if f.blocks[blockerID] == nil {
+		f.blocks[blockerID] = make(map[string]time.Time)
+	}
+	if _, exists := f.blocks[blockerID][blockedID]; exists {
+		return false, nil
+	}
+	f.blocks[blockerID][blockedID] = time.Now()
+	return true, nil
+}
+
+func (f *FakeUserRepo) UnblockUser(ctx context.Context, blockerID, blockedID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.blocks[blockerID] == nil {
+		return false, nil
+	}
+	if _, exists := f.blocks[blockerID][blockedID]; !exists {
+		return false, nil
+	}
+	delete(f.blocks[blockerID], blockedID)
+	return true, nil
+}
+
+func (f *FakeUserRepo) GetBlockedUsers(ctx context.Context, blockerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var res []*models.UserDetail
+	for blockedID, t := range f.blocks[blockerID] {
+		u, ok := f.users[blockedID]
+		if !ok || u.DeletedAt != nil {
+			continue
+		}
+		if cursorTime != nil && cursorID != "" {
+			if t.After(*cursorTime) || (t.Equal(*cursorTime) && blockedID >= cursorID) {
+				continue
+			}
+		}
+		uCopy := *u
+		tCopy := t
+		uCopy.EdgeCreatedAt = &tCopy
+		res = append(res, &uCopy)
+		if len(res) >= limit {
+			break
+		}
+	}
+	return res, nil
+}
+
+func (f *FakeUserRepo) CreateFeedback(ctx context.Context, userID *string, category, message string) (*models.FeedbackItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	item := &models.FeedbackItem{
+		ID:        uuid.NewString(),
+		UserID:    userID,
+		Category:  category,
+		Message:   message,
+		CreatedAt: time.Now(),
+	}
+	f.feedbacks = append(f.feedbacks, item)
+	return item, nil
+}
+
+func (f *FakeUserRepo) AddHistory(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID *string, metadata map[string]any) (*models.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return nil, fmt.Errorf("invalid history action: %q", action)
+	}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	item := &models.HistoryItem{
+		ID:         uuid.NewString(),
+		UserID:     userID,
+		Action:     action,
+		EntityType: entityType,
+		EntityID:   entityID,
+		Metadata:   metadata,
+		CreatedAt:  time.Now(),
+	}
+	f.history = append(f.history, item)
+	return item, nil
+}
+
+func (f *FakeUserRepo) DeleteHistoryByActionEntity(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return 0, fmt.Errorf("invalid history action: %q", action)
+	}
+	var kept []*models.HistoryItem
+	var removed int64
+	for _, h := range f.history {
+		matchEntityType := h.EntityType != nil && *h.EntityType == entityType
+		matchEntityID := h.EntityID != nil && *h.EntityID == entityID
+		if h.UserID == userID && h.Action == action && matchEntityType && matchEntityID {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	f.history = kept
+	return removed, nil
+}
+
+func (f *FakeUserRepo) GetUserHistory(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var res []*models.HistoryItem
+	for i := len(f.history) - 1; i >= 0; i-- {
+		h := f.history[i]
+		if h.UserID != userID {
+			continue
+		}
+		if cursorTime != nil && cursorID != "" {
+			if h.CreatedAt.After(*cursorTime) || (h.CreatedAt.Equal(*cursorTime) && h.ID >= cursorID) {
+				continue
+			}
+		}
+		res = append(res, h)
+		if len(res) >= limit {
+			break
+		}
+	}
+	return res, nil
+}
+
+func (f *FakeUserRepo) ClearUserHistory(ctx context.Context, userID string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var kept []*models.HistoryItem
+	var removed int64
+	for _, h := range f.history {
+		if h.UserID == userID {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	f.history = kept
+	return removed, nil
+}
+
 type FakePostRepo struct {
-	mu     sync.Mutex
-	posts  map[string]*models.PostDetail
-	users  map[string]*models.UserDetail
-	likes  map[string]map[string]bool // postID -> userID -> true
-	shares map[string]*models.Share
-	hidden map[string]map[string]time.Time // userID -> postID -> hiddenAt
+	mu      sync.Mutex
+	posts   map[string]*models.PostDetail
+	users   map[string]*models.UserDetail
+	likes   map[string]map[string]bool // postID -> userID -> true
+	shares  map[string]*models.Share
+	hidden  map[string]map[string]time.Time // userID -> postID -> hiddenAt
+	history []*models.HistoryItem
 }
 
 func newFakePostRepo() *FakePostRepo {
@@ -503,6 +657,42 @@ func (f *FakePostRepo) CreatePost(ctx context.Context, authorID, body string, as
 			Position:   i,
 		})
 	}
+	f.posts[id] = p
+	return p, nil
+}
+
+func (f *FakePostRepo) CreateRepost(ctx context.Context, authorID, originalPostID, body string, assetIDs []string) (*models.PostDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	orig, ok := f.posts[originalPostID]
+	if !ok || orig.DeletedAt != nil {
+		return nil, models.ErrNotFound
+	}
+	id := uuid.NewString()
+	origIDCopy := originalPostID
+	origCopy := *orig
+	p := &models.PostDetail{
+		Post: models.Post{
+			ID:                 id,
+			AuthorID:           authorID,
+			Body:               body,
+			RepostedFromPostID: &origIDCopy,
+			CreatedAt:          time.Now(),
+		},
+		Assets:           []models.PostAssetInfo{},
+		RepostedFromPost: &origCopy,
+	}
+	for i, aid := range assetIDs {
+		p.Assets = append(p.Assets, models.PostAssetInfo{
+			ID:         aid,
+			StorageKey: "u/" + authorID + "/" + aid + ".png",
+			MimeType:   "image/png",
+			SizeBytes:  1024,
+			Status:     "ready",
+			Position:   i,
+		})
+	}
+	orig.ShareCount++
 	f.posts[id] = p
 	return p, nil
 }
@@ -628,7 +818,29 @@ func (f *FakePostRepo) SoftDeletePost(ctx context.Context, id string) error {
 	}
 	now := time.Now()
 	p.DeletedAt = &now
+	if p.RepostedFromPostID != nil {
+		if orig, ok := f.posts[*p.RepostedFromPostID]; ok {
+			orig.ShareCount = max(0, orig.ShareCount-1)
+		}
+	}
 	return nil
+}
+
+func (f *FakePostRepo) SoftDeleteRepostsByUserAndOriginalPost(ctx context.Context, userID, originalPostID string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	var ids []string
+	for _, p := range f.posts {
+		if p.AuthorID == userID && p.DeletedAt == nil && p.RepostedFromPostID != nil && *p.RepostedFromPostID == originalPostID {
+			p.DeletedAt = &now
+			ids = append(ids, p.ID)
+			if orig, ok := f.posts[originalPostID]; ok {
+				orig.ShareCount = max(0, orig.ShareCount-1)
+			}
+		}
+	}
+	return ids, nil
 }
 
 func (f *FakePostRepo) GetFeed(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.PostDetail, error) {
@@ -712,10 +924,54 @@ func (f *FakePostRepo) CreateShare(ctx context.Context, userID, postID string, q
 	return s, nil
 }
 
+func (f *FakePostRepo) AddHistory(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID *string, metadata map[string]any) (*models.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return nil, fmt.Errorf("invalid history action: %q", action)
+	}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	item := &models.HistoryItem{
+		ID:         uuid.NewString(),
+		UserID:     userID,
+		Action:     action,
+		EntityType: entityType,
+		EntityID:   entityID,
+		Metadata:   metadata,
+		CreatedAt:  time.Now(),
+	}
+	f.history = append(f.history, item)
+	return item, nil
+}
+
+func (f *FakePostRepo) DeleteHistoryByActionEntity(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return 0, fmt.Errorf("invalid history action: %q", action)
+	}
+	var kept []*models.HistoryItem
+	var removed int64
+	for _, h := range f.history {
+		matchEntityType := h.EntityType != nil && *h.EntityType == entityType
+		matchEntityID := h.EntityID != nil && *h.EntityID == entityID
+		if h.UserID == userID && h.Action == action && matchEntityType && matchEntityID {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	f.history = kept
+	return removed, nil
+}
+
 type FakeCommentRepo struct {
 	mu       sync.Mutex
 	comments map[string]*models.CommentDetail
 	posts    map[string]*models.PostDetail
+	history  []*models.HistoryItem
 }
 
 func newFakeCommentRepo() *FakeCommentRepo {
@@ -789,6 +1045,49 @@ func (f *FakeCommentRepo) SoftDeleteComment(ctx context.Context, id string) erro
 		return nil
 	}
 	return models.ErrNotFound
+}
+
+func (f *FakeCommentRepo) AddHistory(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID *string, metadata map[string]any) (*models.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return nil, fmt.Errorf("invalid history action: %q", action)
+	}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	item := &models.HistoryItem{
+		ID:         uuid.NewString(),
+		UserID:     userID,
+		Action:     action,
+		EntityType: entityType,
+		EntityID:   entityID,
+		Metadata:   metadata,
+		CreatedAt:  time.Now(),
+	}
+	f.history = append(f.history, item)
+	return item, nil
+}
+
+func (f *FakeCommentRepo) DeleteHistoryByActionEntity(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !action.IsValid() {
+		return 0, fmt.Errorf("invalid history action: %q", action)
+	}
+	var kept []*models.HistoryItem
+	var removed int64
+	for _, h := range f.history {
+		matchEntityType := h.EntityType != nil && *h.EntityType == entityType
+		matchEntityID := h.EntityID != nil && *h.EntityID == entityID
+		if h.UserID == userID && h.Action == action && matchEntityType && matchEntityID {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	f.history = kept
+	return removed, nil
 }
 
 type FakeAssetRepo struct {
@@ -2516,4 +2815,197 @@ func TestUserService_DeleteMeAndCleanup_Unit(t *testing.T) {
 		}
 		errCancel()
 	})
+}
+
+func TestUserService_BlocksFeedbackAndHistory(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeUserRepo()
+	aliceID := uuid.NewString()
+	bobID := uuid.NewString()
+	charlieID := uuid.NewString()
+
+	repo.users[aliceID] = &models.UserDetail{ID: aliceID, Username: "alice", DisplayName: "Alice", Role: "user", CreatedAt: time.Now()}
+	repo.users[bobID] = &models.UserDetail{ID: bobID, Username: "bob", DisplayName: "Bob", Role: "user", CreatedAt: time.Now()}
+	repo.users[charlieID] = &models.UserDetail{ID: charlieID, Username: "charlie", DisplayName: "Charlie", Role: "user", CreatedAt: time.Now()}
+
+	svc := services.NewUserService(repo, "https://storage.local")
+
+	// Self-block rejected
+	if _, err := svc.BlockUser(ctx, aliceID, aliceID); !errors.Is(err, services.ErrValidation) {
+		t.Fatalf("expected ErrValidation on self-block, got %v", err)
+	}
+	// Missing target returns ErrNotFound
+	if _, err := svc.BlockUser(ctx, aliceID, uuid.NewString()); !errors.Is(err, services.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound blocking missing user, got %v", err)
+	}
+
+	// Idempotent block
+	res, err := svc.BlockUser(ctx, aliceID, bobID)
+	if err != nil || !res.Blocked {
+		t.Fatalf("BlockUser failed: res=%+v err=%v", res, err)
+	}
+	res, err = svc.BlockUser(ctx, aliceID, bobID)
+	if err != nil || !res.Blocked {
+		t.Fatalf("idempotent BlockUser failed: res=%+v err=%v", res, err)
+	}
+
+	// List blocked users
+	list, err := svc.GetBlockedUsers(ctx, aliceID, 10, "")
+	if err != nil || len(list.Data) != 1 || list.Data[0].ID != bobID {
+		t.Fatalf("expected [bob] in blocked users, got %+v err=%v", list, err)
+	}
+
+	// Unblock user
+	unblockRes, err := svc.UnblockUser(ctx, aliceID, bobID)
+	if err != nil || unblockRes.Blocked {
+		t.Fatalf("UnblockUser failed: res=%+v err=%v", unblockRes, err)
+	}
+	listAfter, err := svc.GetBlockedUsers(ctx, aliceID, 10, "")
+	if err != nil || len(listAfter.Data) != 0 {
+		t.Fatalf("expected empty blocked users after unblock, got %+v err=%v", listAfter, err)
+	}
+
+	// Feedback: anonymous + authenticated
+	guestFB, err := svc.SubmitFeedback(ctx, nil, " bug ", " Something broke ")
+	if err != nil || guestFB.UserID != nil || guestFB.Category != "bug" || guestFB.Message != "Something broke" {
+		t.Fatalf("unexpected guest feedback: %+v err=%v", guestFB, err)
+	}
+	authedFB, err := svc.SubmitFeedback(ctx, &aliceID, "feature", "Add dark mode")
+	if err != nil || authedFB.UserID == nil || *authedFB.UserID != aliceID {
+		t.Fatalf("unexpected authed feedback: %+v err=%v", authedFB, err)
+	}
+
+	// History enum validation & listing/clearing
+	if models.HistoryAction("follow").IsValid() {
+		t.Fatalf("expected 'follow' to be an invalid HistoryAction")
+	}
+	for _, valid := range []models.HistoryAction{models.HistoryActionLike, models.HistoryActionComment, models.HistoryActionRepost} {
+		if !valid.IsValid() {
+			t.Fatalf("expected %q to be valid HistoryAction", valid)
+		}
+	}
+
+	postType := "post"
+	entityID := uuid.NewString()
+	if _, err := repo.AddHistory(ctx, aliceID, models.HistoryAction("invalid"), &postType, &entityID, nil); err == nil {
+		t.Fatalf("expected AddHistory to reject invalid action")
+	}
+	if _, err := repo.AddHistory(ctx, aliceID, models.HistoryActionLike, &postType, &entityID, map[string]any{"postId": entityID}); err != nil {
+		t.Fatalf("AddHistory like failed: %v", err)
+	}
+	if _, err := repo.AddHistory(ctx, bobID, models.HistoryActionLike, &postType, &entityID, nil); err != nil {
+		t.Fatalf("AddHistory bob failed: %v", err)
+	}
+
+	hist, err := svc.GetHistory(ctx, aliceID, 20, "")
+	if err != nil || len(hist.Data) != 1 || hist.Data[0].Action != "like" {
+		t.Fatalf("expected 1 history item for alice, got %+v err=%v", hist, err)
+	}
+	if err := svc.ClearHistory(ctx, aliceID); err != nil {
+		t.Fatalf("ClearHistory failed: %v", err)
+	}
+	histAfter, err := svc.GetHistory(ctx, aliceID, 20, "")
+	if err != nil || len(histAfter.Data) != 0 {
+		t.Fatalf("expected 0 history items for alice after clear, got %+v err=%v", histAfter, err)
+	}
+	bobHist, err := svc.GetHistory(ctx, bobID, 20, "")
+	if err != nil || len(bobHist.Data) != 1 {
+		t.Fatalf("expected bob's history to remain untouched, got %+v err=%v", bobHist, err)
+	}
+}
+
+func TestPostAndCommentService_HistoryTrackingAndReposts(t *testing.T) {
+	ctx := context.Background()
+	postRepo := newFakePostRepo()
+	commentRepo := newFakeCommentRepo()
+	postSvc := services.NewPostService(postRepo, "https://storage.local")
+	commentSvc := services.NewCommentService(commentRepo, "https://storage.local")
+
+	authorID := uuid.NewString()
+	actorID := uuid.NewString()
+	orig, err := postSvc.CreatePost(ctx, authorID, "Original post", nil)
+	if err != nil {
+		t.Fatalf("CreatePost failed: %v", err)
+	}
+	commentRepo.posts[orig.ID] = postRepo.posts[orig.ID]
+
+	// 1. Like adds 'like' history once; duplicate Like does not duplicate history; Unlike removes it
+	if _, err := postSvc.LikePost(ctx, actorID, orig.ID); err != nil {
+		t.Fatalf("LikePost failed: %v", err)
+	}
+	if _, err := postSvc.LikePost(ctx, actorID, orig.ID); err != nil {
+		t.Fatalf("duplicate LikePost failed: %v", err)
+	}
+	if len(postRepo.history) != 1 || postRepo.history[0].Action != models.HistoryActionLike {
+		t.Fatalf("expected 1 'like' history record, got %+v", postRepo.history)
+	}
+	if _, err := postSvc.UnlikePost(ctx, actorID, orig.ID); err != nil {
+		t.Fatalf("UnlikePost failed: %v", err)
+	}
+	if len(postRepo.history) != 0 {
+		t.Fatalf("expected 'like' history to be removed on UnlikePost, got %+v", postRepo.history)
+	}
+
+	// 2. Comment adds 'comment' history; deleting comment removes author's 'comment' history (even when admin deletes)
+	cmt, err := commentSvc.CreateComment(ctx, actorID, orig.ID, "Nice post!")
+	if err != nil {
+		t.Fatalf("CreateComment failed: %v", err)
+	}
+	if len(commentRepo.history) != 1 || commentRepo.history[0].Action != models.HistoryActionComment || *commentRepo.history[0].EntityID != cmt.ID {
+		t.Fatalf("expected 1 'comment' history record, got %+v", commentRepo.history)
+	}
+	adminID := uuid.NewString()
+	if err := commentSvc.DeleteComment(ctx, cmt.ID, adminID, "admin"); err != nil {
+		t.Fatalf("DeleteComment as admin failed: %v", err)
+	}
+	if len(commentRepo.history) != 0 {
+		t.Fatalf("expected 'comment' history removed on DeleteComment, got %+v", commentRepo.history)
+	}
+
+	// 3. Repost creates a new post with RepostedFromPostID, increments ShareCount, and tracks 'repost' history
+	repost1, err := postSvc.RepostPost(ctx, actorID, orig.ID, "", nil)
+	if err != nil {
+		t.Fatalf("RepostPost failed: %v", err)
+	}
+	if repost1.RepostedFromPostID == nil || *repost1.RepostedFromPostID != orig.ID {
+		t.Fatalf("expected repostedFromPostId=%s, got %v", orig.ID, repost1.RepostedFromPostID)
+	}
+	if repost1.RepostedFromPost == nil || repost1.RepostedFromPost.ID != orig.ID {
+		t.Fatalf("expected hydrated RepostedFromPost, got %+v", repost1.RepostedFromPost)
+	}
+	if postRepo.posts[orig.ID].ShareCount != 1 {
+		t.Fatalf("expected original post shareCount=1, got %d", postRepo.posts[orig.ID].ShareCount)
+	}
+	if len(postRepo.history) != 1 || postRepo.history[0].Action != models.HistoryActionRepost || *postRepo.history[0].EntityID != repost1.ID {
+		t.Fatalf("expected 1 'repost' history record, got %+v", postRepo.history)
+	}
+
+	// DeletePost on repost removes 'repost' history & decrements ShareCount
+	if err := postSvc.DeletePost(ctx, repost1.ID, actorID, "user"); err != nil {
+		t.Fatalf("DeletePost on repost failed: %v", err)
+	}
+	if len(postRepo.history) != 0 {
+		t.Fatalf("expected 'repost' history removed on DeletePost, got %+v", postRepo.history)
+	}
+	if postRepo.posts[orig.ID].ShareCount != 0 {
+		t.Fatalf("expected original post shareCount=0 after repost delete, got %d", postRepo.posts[orig.ID].ShareCount)
+	}
+
+	// DeleteRepost removes user's repost(s) of original post and removes 'repost' history
+	repost2, err := postSvc.RepostPost(ctx, actorID, orig.ID, "Quote!", nil)
+	if err != nil {
+		t.Fatalf("second RepostPost failed: %v", err)
+	}
+	if len(postRepo.history) != 1 || postRepo.posts[orig.ID].ShareCount != 1 {
+		t.Fatalf("expected 1 repost history and shareCount=1")
+	}
+	if err := postSvc.DeleteRepost(ctx, actorID, orig.ID); err != nil {
+		t.Fatalf("DeleteRepost failed: %v", err)
+	}
+	if len(postRepo.history) != 0 || postRepo.posts[orig.ID].ShareCount != 0 {
+		t.Fatalf("expected 0 repost history and shareCount=0 after DeleteRepost, got hist=%d share=%d", len(postRepo.history), postRepo.posts[orig.ID].ShareCount)
+	}
+	if _, err := postSvc.GetPost(ctx, repost2.ID, nil); !errors.Is(err, services.ErrNotFound) {
+		t.Fatalf("expected deleted repost2 to return ErrNotFound, got %v", err)
+	}
 }

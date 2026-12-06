@@ -14,6 +14,7 @@ import (
 type PostRepository interface {
 	GetUserByID(ctx context.Context, id string) (*models.UserDetail, error)
 	CreatePost(ctx context.Context, authorID, body string, assetIDs []string) (*models.PostDetail, error)
+	CreateRepost(ctx context.Context, authorID, originalPostID, body string, assetIDs []string) (*models.PostDetail, error)
 	GetPostByID(ctx context.Context, id string, currentUserID *string) (*models.PostDetail, error)
 	GetDeletedPostByID(ctx context.Context, id string) (*models.PostDetail, error)
 	RestorePost(ctx context.Context, id string, currentUserID *string) (*models.PostDetail, error)
@@ -23,11 +24,14 @@ type PostRepository interface {
 	GetHiddenPosts(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorPostID string) ([]*models.PostDetail, []time.Time, error)
 	UpdatePost(ctx context.Context, id, body string) (*models.Post, error)
 	SoftDeletePost(ctx context.Context, id string) error
+	SoftDeleteRepostsByUserAndOriginalPost(ctx context.Context, userID, originalPostID string) ([]string, error)
 	GetFeed(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.PostDetail, error)
 	GetUserPosts(ctx context.Context, targetUserID string, currentUserID *string, limit int, cursorTime *time.Time, cursorID string) ([]*models.PostDetail, error)
 	LikePost(ctx context.Context, userID, postID string) (bool, error)
 	UnlikePost(ctx context.Context, userID, postID string) (bool, error)
 	CreateShare(ctx context.Context, userID, postID string, quote *string) (*models.Share, error)
+	AddHistory(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID *string, metadata map[string]any) (*models.HistoryItem, error)
+	DeleteHistoryByActionEntity(ctx context.Context, userID string, action models.HistoryAction, entityType, entityID string) (int64, error)
 }
 
 type PostService struct {
@@ -76,17 +80,25 @@ func (s *PostService) ToPostResponse(p *models.PostDetail) views.PostResponse {
 		assets = []views.AssetResponse{}
 	}
 
+	var repostedFromPost *views.PostResponse
+	if p.RepostedFromPost != nil {
+		orig := s.ToPostResponse(p.RepostedFromPost)
+		repostedFromPost = &orig
+	}
+
 	return views.PostResponse{
-		ID:           p.ID,
-		AuthorID:     p.AuthorID,
-		Author:       &author,
-		Body:         p.Body,
-		Assets:       assets,
-		LikeCount:    p.LikeCount,
-		CommentCount: p.CommentCount,
-		ShareCount:   p.ShareCount,
-		Liked:        p.Liked,
-		CreatedAt:    p.CreatedAt.Format(time.RFC3339),
+		ID:                 p.ID,
+		AuthorID:           p.AuthorID,
+		Author:             &author,
+		Body:               p.Body,
+		Assets:             assets,
+		RepostedFromPostID: p.RepostedFromPostID,
+		RepostedFromPost:   repostedFromPost,
+		LikeCount:          p.LikeCount,
+		CommentCount:       p.CommentCount,
+		ShareCount:         p.ShareCount,
+		Liked:              p.Liked,
+		CreatedAt:          p.CreatedAt.Format(time.RFC3339),
 	}
 }
 
@@ -118,6 +130,89 @@ func (s *PostService) CreatePost(ctx context.Context, authorID, body string, ass
 
 	res := s.ToPostResponse(post)
 	return &res, nil
+}
+
+// RepostPost creates a new post referencing originalPostID and records a 'repost' history entry.
+func (s *PostService) RepostPost(ctx context.Context, authorID, originalPostID, body string, assetIDs []string) (*views.PostResponse, error) {
+	cleanAuthorID, cleanOrigID, cleanBody, cleanAssetIDs, err := ValidateRepostPost(authorID, originalPostID, body, assetIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := s.repo.GetPostByID(ctx, cleanOrigID, nil); err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+
+	repost, err := s.repo.CreateRepost(ctx, cleanAuthorID, cleanOrigID, cleanBody, cleanAssetIDs)
+	if err != nil {
+		if errors.Is(err, models.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		var trgErr *models.TriggerError
+		if errors.As(err, &trgErr) {
+			return nil, fmt.Errorf("%w: %s", ErrValidation, trgErr.Message)
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			switch pgErr.Code {
+			case "P0001", "23503", "23505", "23514":
+				return nil, fmt.Errorf("%w: %s", ErrValidation, pgErr.Message)
+			}
+		}
+		return nil, err
+	}
+
+	entityType := "post"
+	if _, err := s.repo.AddHistory(ctx, cleanAuthorID, models.HistoryActionRepost, &entityType, &repost.ID, map[string]any{
+		"repostedFromPostId": cleanOrigID,
+	}); err != nil {
+		return nil, err
+	}
+
+	runIndexHook(s.indexer, "index post "+repost.ID, func(idxCtx context.Context) error {
+		return s.indexer.IndexPost(idxCtx, repost.ID, repost.Body)
+	})
+
+	res := s.ToPostResponse(repost)
+	return &res, nil
+}
+
+// DeleteRepost soft-deletes the current user's active repost(s) of originalPostID
+// and removes the corresponding 'repost' entries from user history.
+func (s *PostService) DeleteRepost(ctx context.Context, currentUserID, originalPostID string) error {
+	cleanUserID, cleanOrigID, err := ValidateUnlikePost(currentUserID, originalPostID)
+	if err != nil {
+		return err
+	}
+
+	deletedIDs, err := s.repo.SoftDeleteRepostsByUserAndOriginalPost(ctx, cleanUserID, cleanOrigID)
+	if err != nil {
+		return err
+	}
+
+	if len(deletedIDs) == 0 {
+		if _, err := s.repo.GetPostByID(ctx, cleanOrigID, nil); err != nil {
+			if errors.Is(err, models.ErrNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		return nil
+	}
+
+	for _, repostID := range deletedIDs {
+		if _, err := s.repo.DeleteHistoryByActionEntity(ctx, cleanUserID, models.HistoryActionRepost, "post", repostID); err != nil {
+			return err
+		}
+		idCopy := repostID
+		runIndexHook(s.indexer, "delete post "+idCopy, func(idxCtx context.Context) error {
+			return s.indexer.DeletePost(idxCtx, idCopy)
+		})
+	}
+	return nil
 }
 
 func (s *PostService) GetPost(ctx context.Context, id string, currentUserID *string) (*views.PostResponse, error) {
@@ -187,6 +282,12 @@ func (s *PostService) DeletePost(ctx context.Context, id, currentUserID, userRol
 
 	if err := s.repo.SoftDeletePost(ctx, cleanID); err != nil {
 		return err
+	}
+
+	if existing.RepostedFromPostID != nil {
+		if _, err := s.repo.DeleteHistoryByActionEntity(ctx, existing.AuthorID, models.HistoryActionRepost, "post", cleanID); err != nil {
+			return err
+		}
 	}
 
 	runIndexHook(s.indexer, "delete post "+cleanID, func(idxCtx context.Context) error {
@@ -436,9 +537,17 @@ func (s *PostService) LikePost(ctx context.Context, currentUserID, postID string
 		return false, err
 	}
 
-	_, err = s.repo.LikePost(ctx, cleanUserID, cleanPostID)
+	inserted, err := s.repo.LikePost(ctx, cleanUserID, cleanPostID)
 	if err != nil {
 		return false, err
+	}
+	if inserted {
+		entityType := "post"
+		if _, err := s.repo.AddHistory(ctx, cleanUserID, models.HistoryActionLike, &entityType, &cleanPostID, map[string]any{
+			"postId": cleanPostID,
+		}); err != nil {
+			return false, err
+		}
 	}
 	// PUT /posts/{id}/like is idempotent and returns current state (liked: true)
 	return true, nil
@@ -460,6 +569,9 @@ func (s *PostService) UnlikePost(ctx context.Context, currentUserID, postID stri
 
 	_, err = s.repo.UnlikePost(ctx, cleanUserID, cleanPostID)
 	if err != nil {
+		return false, err
+	}
+	if _, err := s.repo.DeleteHistoryByActionEntity(ctx, cleanUserID, models.HistoryActionLike, "post", cleanPostID); err != nil {
 		return false, err
 	}
 	// DELETE /posts/{id}/like returns current state (liked: false)

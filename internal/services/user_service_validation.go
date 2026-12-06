@@ -229,3 +229,73 @@ func ValidateGetFollowing(targetUserID string, limit int, cursorStr string) (str
 	}
 	return targetUserID, limit, cursorTime, cursorID, nil
 }
+
+// ValidateBlockUser validates actor and target IDs and rejects self-blocking.
+func ValidateBlockUser(currentUserID, targetUserID string) (string, string, error) {
+	if err := ValidateUUID(currentUserID, "currentUserID"); err != nil {
+		return "", "", err
+	}
+	if err := ValidateUUID(targetUserID, "targetUserID"); err != nil {
+		return "", "", err
+	}
+	if currentUserID == targetUserID {
+		return "", "", fmt.Errorf("%w: cannot block yourself", ErrValidation)
+	}
+	return currentUserID, targetUserID, nil
+}
+
+// ValidateUnblockUser validates actor and target IDs for unblocking.
+func ValidateUnblockUser(currentUserID, targetUserID string) (string, string, error) {
+	if err := ValidateUUID(currentUserID, "currentUserID"); err != nil {
+		return "", "", err
+	}
+	if err := ValidateUUID(targetUserID, "targetUserID"); err != nil {
+		return "", "", err
+	}
+	return currentUserID, targetUserID, nil
+}
+
+// ValidateUserListPagination validates user ID, normalizes limit to [1, 50] (default 20), and parses an optional cursor.
+func ValidateUserListPagination(userID string, limit int, cursorStr string) (string, int, *time.Time, string, error) {
+	if err := ValidateUUID(userID, "userID"); err != nil {
+		return "", 0, nil, "", err
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	cleanLimit, cursorTime, cursorID, err := ValidatePagination(limit, strings.TrimSpace(cursorStr), 50)
+	if err != nil {
+		return "", 0, nil, "", err
+	}
+	return userID, cleanLimit, cursorTime, cursorID, nil
+}
+
+// ValidateSubmitFeedback validates optional user ID, category (1..50 runes), and message (1..2000 runes).
+func ValidateSubmitFeedback(userID *string, category, message string) (*string, string, string, error) {
+	cat := strings.TrimSpace(category)
+	msg := strings.TrimSpace(message)
+	if err := ValidateCleanString(cat, "category", false); err != nil {
+		return nil, "", "", err
+	}
+	if err := ValidateRuneLength(cat, 1, 50, "category"); err != nil {
+		return nil, "", "", err
+	}
+	if err := ValidateCleanString(msg, "message", true); err != nil {
+		return nil, "", "", err
+	}
+	if err := ValidateRuneLength(msg, 1, 2000, "message"); err != nil {
+		return nil, "", "", err
+	}
+	if err := ValidateOptionalUUID(userID, "userID"); err != nil {
+		return nil, "", "", err
+	}
+	var cleanUserID *string
+	if userID != nil && *userID != "" {
+		idCopy := *userID
+		cleanUserID = &idCopy
+	}
+	return cleanUserID, cat, msg, nil
+}

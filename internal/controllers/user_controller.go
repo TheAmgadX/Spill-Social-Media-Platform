@@ -287,3 +287,113 @@ func (c *UserController) GetFollowing(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, res)
 }
+
+// BlockUser handles PUT /users/{id}/block
+func (c *UserController) BlockUser(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r.Context())
+	if uid == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+	targetID := mux.Vars(r)["id"]
+	if targetID == "" {
+		views.WriteProblem(w, r, http.StatusBadRequest, "User ID parameter is required.")
+		return
+	}
+	res, err := c.userService.BlockUser(r.Context(), uid, targetID)
+	if err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// UnblockUser handles DELETE /users/{id}/block
+func (c *UserController) UnblockUser(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r.Context())
+	if uid == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+	targetID := mux.Vars(r)["id"]
+	if targetID == "" {
+		views.WriteProblem(w, r, http.StatusBadRequest, "User ID parameter is required.")
+		return
+	}
+	res, err := c.userService.UnblockUser(r.Context(), uid, targetID)
+	if err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// GetBlockedUsers handles GET /me/blocks
+func (c *UserController) GetBlockedUsers(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r.Context())
+	if uid == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+	limit := parseLimit(r, 20, 50)
+	cursor := r.URL.Query().Get("cursor")
+	res, err := c.userService.GetBlockedUsers(r.Context(), uid, limit, cursor)
+	if err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// CreateFeedback handles POST /feedback
+func (c *UserController) CreateFeedback(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Category string `json:"category"`
+		Message  string `json:"message"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		views.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON request body.")
+		return
+	}
+	var uidPtr *string
+	if uid := middleware.GetUserID(r.Context()); uid != "" {
+		uidPtr = &uid
+	}
+	res, err := c.userService.SubmitFeedback(r.Context(), uidPtr, body.Category, body.Message)
+	if err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+// GetHistory handles GET /me/history
+func (c *UserController) GetHistory(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r.Context())
+	if uid == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+	limit := parseLimit(r, 20, 50)
+	cursor := r.URL.Query().Get("cursor")
+	res, err := c.userService.GetHistory(r.Context(), uid, limit, cursor)
+	if err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// ClearHistory handles DELETE /me/history
+func (c *UserController) ClearHistory(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r.Context())
+	if uid == "" {
+		views.WriteProblem(w, r, http.StatusUnauthorized, "Authentication required.")
+		return
+	}
+	if err := c.userService.ClearHistory(r.Context(), uid); err != nil {
+		handleServiceError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

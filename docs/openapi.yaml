@@ -615,6 +615,13 @@ components:
           description: Ordered list of attached image assets (empty array `[]` when none).
           items:
             $ref: "#/components/schemas/AssetResponse"
+        repostedFromPostId:
+          type: string
+          format: uuid
+          description: Present when this post is a repost of another post.
+        repostedFromPost:
+          $ref: "#/components/schemas/PostResponse"
+          description: Hydrated original post (one level deep) when this post is a repost and the original post is active.
         likeCount:
           type: integer
           minimum: 0
@@ -636,8 +643,8 @@ components:
     CreatePostRequest:
       type: object
       description: |
-        Must provide either non-whitespace `body` text, or 1–4 `assetIds`, or both.
-        When `assetIds` is non-empty, `body` may be omitted or empty (`""`).
+        Must provide either non-whitespace `body` text, 1–4 `assetIds`, or `repostedFromPostId`.
+        When `assetIds` or `repostedFromPostId` is provided, `body` may be omitted or empty (`""`).
       anyOf:
         - required: [body]
           properties:
@@ -652,17 +659,44 @@ components:
               type: array
               minItems: 1
               maxItems: 4
+        - required: [repostedFromPostId]
+          properties:
+            repostedFromPostId:
+              type: string
+              format: uuid
       properties:
         body:
           type: string
           maxLength: 2000
           default: ""
-          description: Post text (0–2000 Unicode runes; `\t`, `\n`, `\r` allowed; null bytes and other control chars rejected). Required to be non-whitespace if `assetIds` is empty.
+          description: Post text (0–2000 Unicode runes; `\t`, `\n`, `\r` allowed; null bytes and other control chars rejected). Required to be non-whitespace if `assetIds` and `repostedFromPostId` are empty.
         assetIds:
           type: array
           maxItems: 4
           uniqueItems: true
           description: Up to 4 unique UUIDs of `ready`, `post_image` assets owned by the caller and not already attached to another post.
+          items:
+            type: string
+            format: uuid
+        repostedFromPostId:
+          type: string
+          format: uuid
+          description: Optional original post UUID when creating a repost via `POST /posts`.
+
+    RepostRequest:
+      type: object
+      description: Optional body commentary and image attachments for `POST /posts/{id}/repost`. An empty request body is valid for a plain repost.
+      properties:
+        body:
+          type: string
+          maxLength: 2000
+          default: ""
+          description: Optional repost commentary (0–2000 Unicode runes; `\t`, `\n`, `\r` allowed).
+        assetIds:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          description: Optional list of up to 4 unique `ready`, `post_image` asset UUIDs owned by the caller.
           items:
             type: string
             format: uuid
@@ -952,8 +986,11 @@ components:
           format: uuid
         action:
           type: string
+          enum: [like, comment, repost]
+          description: Allowed tracked action type (`like`, `comment`, or `repost`).
         entityType:
           type: string
+          example: "post"
         entityId:
           type: string
           format: uuid
@@ -2981,7 +3018,7 @@ paths:
       operationId: deletePost
       summary: Soft-delete a post
       description: |
-        Sets `deleted_at = now()` on the post.
+        Sets `deleted_at = now()` on the post. If the deleted post is a repost, also removes its `repost` entry from the author's activity history (`GET /me/history`) and decrements the original post's `shareCount`.
         Authorization: Only the post author OR an `admin` role user may delete (`403` otherwise).
 
         **Team Notes Summary:**
@@ -3030,6 +3067,158 @@ paths:
           - "Soft delete only; attached `assets` rows remain in `public.assets` and are not deleted."
         qa:
           - "Verify deleting an already soft-deleted post returns `404`, not `204`."
+
+  /me/deleted-posts:
+    get:
+      operationId: listDeletedPosts
+      summary: List authenticated user's soft-deleted posts
+      description: Returns keyset-paginated soft-deleted posts authored by the authenticated caller, ordered newest-first.
+      tags: [Posts]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/CursorParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Paginated list of soft-deleted posts.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: Invalid pagination cursor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /posts/{id}/restore:
+    post:
+      operationId: restorePost
+      summary: Restore a soft-deleted post
+      description: Clears `deleted_at` on a soft-deleted post. Only the post author or an `admin` may restore (`403` otherwise).
+      tags: [Posts]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/PostIdParam"
+      responses:
+        "200":
+          description: Restored post.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Malformed post UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /posts/{id}/hide:
+    post:
+      operationId: hidePost
+      summary: Hide a post from the authenticated user's feed
+      description: Idempotently hides an active post from the caller's `GET /feed`.
+      tags: [Posts]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/PostIdParam"
+      responses:
+        "204":
+          description: Post hidden.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Malformed post UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    delete:
+      operationId: unhidePost
+      summary: Unhide a post for the authenticated user
+      description: Idempotently removes a post from the caller's hidden posts list.
+      tags: [Posts]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/PostIdParam"
+      responses:
+        "204":
+          description: Post unhidden.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Malformed post UUID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /me/hidden-posts:
+    get:
+      operationId: listHiddenPosts
+      summary: List posts hidden by the authenticated user
+      description: Returns keyset-paginated posts hidden by the caller, ordered by hide timestamp descending.
+      tags: [Posts]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/CursorParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Paginated list of hidden posts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: Invalid pagination cursor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /feed:
     get:
@@ -3234,7 +3423,7 @@ paths:
       summary: Like a post
       description: |
         Idempotently records a like (`INSERT ... ON CONFLICT DO NOTHING`) and returns `{"liked": true}`.
-        Database trigger `trg_likes_counter` increments `like_count` only when a new row is inserted.
+        Database trigger `trg_likes_counter` increments `like_count` only when a new row is inserted, and a `like` entry is recorded in `GET /me/history`.
 
         **Team Notes Summary:**
         - **Front-End:** Idempotent; safe for optimistic UI toggles.
@@ -3294,7 +3483,7 @@ paths:
       operationId: unlikePost
       summary: Unlike a post
       description: |
-        Idempotently removes a like and returns `{"liked": false}`.
+        Idempotently removes a like, removes the corresponding `like` entry from `GET /me/history`, and returns `{"liked": false}`.
 
         **Team Notes Summary:**
         - **Front-End:** Idempotent; safe to call even if already unliked.
@@ -3349,6 +3538,94 @@ paths:
           - "Returns `200` (not `204`) with `{\"liked\": false}`."
         qa:
           - "Test unliking a post the user never liked -> `200` `{\"liked\": false}` and `likeCount` unchanged."
+
+  /posts/{id}/repost:
+    post:
+      operationId: repostPost
+      summary: Repost a post (with optional commentary)
+      description: |
+        Creates a new post owned by the authenticated caller with `repostedFromPostId` set to `{id}`, increments the original post's `shareCount` via DB trigger `trg_repost_counter_row`, and records a `repost` entry in the caller's activity history.
+        An empty request body is valid for a plain repost; `body` and `assetIds` may be supplied for a quote repost.
+      tags: [Posts, Interactions]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/PostIdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RepostRequest"
+            examples:
+              plainRepost:
+                summary: Plain repost with empty body
+                value: {}
+              quoteRepost:
+                summary: Quote repost with commentary
+                value:
+                  body: "Worth reading!"
+      responses:
+        "201":
+          description: Repost created as a new post.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Malformed post UUID or invalid repost body/assets.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+    delete:
+      operationId: deleteRepost
+      summary: Remove user's repost of a post
+      description: |
+        Soft-deletes the authenticated user's active repost(s) referencing `{id}`, decrements the original post's `shareCount`, and removes the corresponding `repost` entry from `GET /me/history`.
+      tags: [Posts, Interactions]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/RequestIdHeader"
+        - $ref: "#/components/parameters/PostIdParam"
+      responses:
+        "204":
+          description: Repost removed (idempotent when `{id}` exists).
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Malformed post UUID.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestIDResponse"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
 
   /posts/{id}/share:
     post:
@@ -3556,7 +3833,7 @@ paths:
       operationId: createComment
       summary: Add a comment to a post
       description: |
-        Creates a comment (1–1000 Unicode runes) on a non-deleted post and increments `post.comment_count` via DB trigger `trg_comments_counter_row`.
+        Creates a comment (1–1000 Unicode runes) on a non-deleted post, increments `post.comment_count` via DB trigger `trg_comments_counter_row`, and records a `comment` entry in `GET /me/history`.
 
         **Team Notes Summary:**
         - **Front-End:** Actual max length is **1000** characters (not 500). Increment local `commentCount` on `201`.
@@ -3672,7 +3949,7 @@ paths:
       operationId: deleteComment
       summary: Soft-delete a comment
       description: |
-        Sets `deleted_at = now()` on the comment, triggering `trg_comments_counter_softdelete` to decrement the parent post's `comment_count`.
+        Sets `deleted_at = now()` on the comment, triggering `trg_comments_counter_softdelete` to decrement the parent post's `comment_count`, and removes the corresponding `comment` entry from the comment author's activity history (`GET /me/history`).
         Authorization: Only the comment author OR an `admin` role user may delete (`403` otherwise).
 
         **Team Notes Summary:**
@@ -4314,7 +4591,7 @@ paths:
     get:
       operationId: getHistory
       summary: List authenticated user's activity history
-      description: Returns keyset-paginated activity history entries for the authenticated user, ordered newest-first.
+      description: Returns keyset-paginated activity history entries (`like`, `comment`, `repost`) for the authenticated user, ordered newest-first. Undoing an action (unliking, deleting a comment, or deleting a repost) automatically removes its history record.
       tags: [History]
       security:
         - BearerAuth: []
@@ -4349,7 +4626,7 @@ paths:
     delete:
       operationId: clearHistory
       summary: Clear authenticated user's activity history
-      description: Permanently deletes all history records belonging to the authenticated user and returns `204 No Content`.
+      description: Permanently deletes all history records belonging to the authenticated user and returns `204 No Content`. Clearing history does NOT remove or modify underlying likes, comments, or reposts.
       tags: [History]
       security:
         - BearerAuth: []

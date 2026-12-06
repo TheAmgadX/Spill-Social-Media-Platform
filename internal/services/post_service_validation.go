@@ -44,6 +44,38 @@ func ValidateCreatePost(authorID, body string, assetIDs []string) (string, strin
 	return authorID, body, assetIDs, nil
 }
 
+// ValidateRepostPost validates repost author, target post ID, optional commentary body, and optional media attachments.
+func ValidateRepostPost(authorID, originalPostID, body string, assetIDs []string) (string, string, string, []string, error) {
+	if err := ValidateUUID(authorID, "authorID"); err != nil {
+		return "", "", "", nil, err
+	}
+	if err := ValidateUUID(originalPostID, "originalPostID"); err != nil {
+		return "", "", "", nil, err
+	}
+	if err := ValidateCleanString(body, "body", true); err != nil {
+		return "", "", "", nil, err
+	}
+	if utf8.RuneCountInString(body) > 2000 {
+		return "", "", "", nil, fmt.Errorf("%w: post body must not exceed 2000 characters", ErrValidation)
+	}
+	if len(assetIDs) > 4 {
+		return "", "", "", nil, fmt.Errorf("%w: posts cannot have more than 4 images", ErrValidation)
+	}
+
+	seen := make(map[string]struct{}, len(assetIDs))
+	for _, aid := range assetIDs {
+		if err := ValidateUUID(aid, "assetID"); err != nil {
+			return "", "", "", nil, err
+		}
+		if _, exists := seen[aid]; exists {
+			return "", "", "", nil, fmt.Errorf("%w: duplicate asset ID in post attachments: %s", ErrValidation, aid)
+		}
+		seen[aid] = struct{}{}
+	}
+
+	return authorID, originalPostID, body, assetIDs, nil
+}
+
 // ValidateGetPost validates post ID and optional current user ID.
 func ValidateGetPost(id string, currentUserID *string) (string, *string, error) {
 	if err := ValidateUUID(id, "postID"); err != nil {

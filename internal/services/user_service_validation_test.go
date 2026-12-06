@@ -24,6 +24,12 @@ type callCountingUserRepo struct {
 	followingCalls  int
 	softDeleteCalls int
 	purgeCalls      int
+	blockCalls      int
+	unblockCalls    int
+	blocksListCalls int
+	feedbackCalls   int
+	historyCalls    int
+	clearHistCalls  int
 }
 
 func newCallCountingUserRepo() *callCountingUserRepo {
@@ -75,6 +81,36 @@ func (c *callCountingUserRepo) SoftDeleteUser(ctx context.Context, id string) er
 func (c *callCountingUserRepo) PurgeDeletedUsers(ctx context.Context, cutoff time.Time, limit int) (*models.PurgeUsersResult, error) {
 	c.purgeCalls++
 	return c.FakeUserRepo.PurgeDeletedUsers(ctx, cutoff, limit)
+}
+
+func (c *callCountingUserRepo) BlockUser(ctx context.Context, blockerID, blockedID string) (bool, error) {
+	c.blockCalls++
+	return c.FakeUserRepo.BlockUser(ctx, blockerID, blockedID)
+}
+
+func (c *callCountingUserRepo) UnblockUser(ctx context.Context, blockerID, blockedID string) (bool, error) {
+	c.unblockCalls++
+	return c.FakeUserRepo.UnblockUser(ctx, blockerID, blockedID)
+}
+
+func (c *callCountingUserRepo) GetBlockedUsers(ctx context.Context, blockerID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.UserDetail, error) {
+	c.blocksListCalls++
+	return c.FakeUserRepo.GetBlockedUsers(ctx, blockerID, limit, cursorTime, cursorID)
+}
+
+func (c *callCountingUserRepo) CreateFeedback(ctx context.Context, userID *string, category, message string) (*models.FeedbackItem, error) {
+	c.feedbackCalls++
+	return c.FakeUserRepo.CreateFeedback(ctx, userID, category, message)
+}
+
+func (c *callCountingUserRepo) GetUserHistory(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*models.HistoryItem, error) {
+	c.historyCalls++
+	return c.FakeUserRepo.GetUserHistory(ctx, userID, limit, cursorTime, cursorID)
+}
+
+func (c *callCountingUserRepo) ClearUserHistory(ctx context.Context, userID string) (int64, error) {
+	c.clearHistCalls++
+	return c.FakeUserRepo.ClearUserHistory(ctx, userID)
 }
 
 func TestUserService_ValidateGetProfileAndGetMe(t *testing.T) {
@@ -486,5 +522,57 @@ func TestUserService_FailFastZeroRepoCalls(t *testing.T) {
 	validID := uuid.NewString()
 	if got, err := services.ValidateDeleteMe(validID); err != nil || got != validID {
 		t.Errorf("expected ValidateDeleteMe(%q) to succeed, got %q, %v", validID, got, err)
+	}
+
+	// 9. BlockUser self-block & invalid UUID -> 0 repo calls
+	if _, err := svc.BlockUser(ctx, selfID, selfID); !errors.Is(err, services.ErrValidation) {
+		t.Fatalf("expected ErrValidation on self-block, got %v", err)
+	}
+	if _, err := svc.BlockUser(ctx, "bad-uuid", selfID); !errors.Is(err, services.ErrValidation) {
+		t.Fatalf("expected ErrValidation on bad blocker uuid, got %v", err)
+	}
+	if _, err := svc.UnblockUser(ctx, selfID, "bad-uuid"); !errors.Is(err, services.ErrValidation) {
+		t.Fatalf("expected ErrValidation on bad unblock target uuid, got %v", err)
+	}
+	if repo.blockCalls != 0 || repo.unblockCalls != 0 {
+		t.Errorf("expected 0 repo block/unblock calls on invalid input, got block=%d unblock=%d", repo.blockCalls, repo.unblockCalls)
+	}
+
+	// 10. GetBlockedUsers & GetHistory invalid cursor/uuid -> 0 repo calls
+	if _, err := svc.GetBlockedUsers(ctx, selfID, 20, "not-a-valid-cursor"); !errors.Is(err, services.ErrValidation) {
+		t.Fatalf("expected ErrValidation on invalid blocks cursor, got %v", err)
+	}
+	if _, err := svc.GetHistory(ctx, selfID, 20, "not-a-valid-cursor"); !errors.Is(err, services.ErrValidation) {
+		t.Fatalf("expected ErrValidation on invalid history cursor, got %v", err)
+	}
+	if err := svc.ClearHistory(ctx, "bad-uuid"); !errors.Is(err, services.ErrValidation) {
+		t.Fatalf("expected ErrValidation on invalid clear history uuid, got %v", err)
+	}
+	if repo.blocksListCalls != 0 || repo.historyCalls != 0 || repo.clearHistCalls != 0 {
+		t.Errorf("expected 0 repo list/clear calls on invalid input")
+	}
+
+	// 11. SubmitFeedback invalid payloads -> 0 repo calls
+	badUID := "not-a-uuid"
+	for _, tc := range []struct {
+		name string
+		uid  *string
+		cat  string
+		msg  string
+	}{
+		{"empty category", nil, "   ", "valid message"},
+		{"category > 50 runes", nil, strings.Repeat("c", 51), "valid message"},
+		{"category control char", nil, "bug\nreport", "valid message"},
+		{"empty message", nil, "bug", "   \t\n  "},
+		{"message > 2000 runes", nil, "bug", strings.Repeat("m", 2001)},
+		{"message null byte", nil, "bug", "bad\x00msg"},
+		{"invalid user uuid", &badUID, "bug", "valid message"},
+	} {
+		if _, err := svc.SubmitFeedback(ctx, tc.uid, tc.cat, tc.msg); !errors.Is(err, services.ErrValidation) {
+			t.Errorf("%s: expected ErrValidation, got %v", tc.name, err)
+		}
+	}
+	if repo.feedbackCalls != 0 {
+		t.Errorf("expected 0 repo feedback calls on invalid input, got %d", repo.feedbackCalls)
 	}
 }

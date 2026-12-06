@@ -34,7 +34,6 @@ type appServices struct {
 	comment *services.CommentService
 	asset   *services.AssetService
 	search  *services.SearchService
-	phase3  *services.Phase3Service
 }
 
 func main() {
@@ -105,7 +104,6 @@ func buildServices(
 		post:    services.NewPostService(repo, cfg.StoragePublicBaseURL),
 		comment: services.NewCommentService(repo, cfg.StoragePublicBaseURL),
 		asset:   services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL),
-		phase3:  services.NewPhase3Service(repo, cfg.StoragePublicBaseURL),
 	}
 	svcs.search = initSearch(ctx, cfg, repo, &svcs)
 
@@ -146,7 +144,6 @@ func buildRouter(
 		CommentController:     controllers.NewCommentController(svcs.comment),
 		AssetController:       controllers.NewAssetController(svcs.asset),
 		SearchController:      controllers.NewSearchController(svcs.search),
-		Phase3Controller:      controllers.NewPhase3Controller(svcs.phase3),
 		LocalStorage:          localStorage,
 		JWTSecret:             cfg.JWTSecret,
 	})

@@ -499,3 +499,294 @@ FROM meta;`
 	}
 	return &res, nil
 }
+
+// HistoryAction enumerates the allowed actions tracked in public.user_history.
+type HistoryAction string
+
+const (
+	HistoryActionLike    HistoryAction = "like"
+	HistoryActionComment HistoryAction = "comment"
+	HistoryActionRepost  HistoryAction = "repost"
+)
+
+// IsValid reports whether a is one of the allowed history actions.
+func (a HistoryAction) IsValid() bool {
+	switch a {
+	case HistoryActionLike, HistoryActionComment, HistoryActionRepost:
+		return true
+	default:
+		return false
+	}
+}
+
+type FeedbackItem struct {
+	ID        string    `json:"id"`
+	UserID    *string   `json:"userId,omitempty"`
+	Category  string    `json:"category"`
+	Message   string    `json:"message"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type HistoryItem struct {
+	ID         string         `json:"id"`
+	UserID     string         `json:"userId"`
+	Action     HistoryAction  `json:"action"`
+	EntityType *string        `json:"entityType,omitempty"`
+	EntityID   *string        `json:"entityId,omitempty"`
+	Metadata   map[string]any `json:"metadata"`
+	CreatedAt  time.Time      `json:"createdAt"`
+}
+
+// BlockUser idempotently inserts a block edge. Returns whether a new row was inserted.
+func (r *Repository) BlockUser(ctx context.Context, blockerID, blockedID string) (bool, error) {
+	if blockerID == blockedID {
+		return false, fmt.Errorf("cannot block yourself")
+	}
+
+	const query = `
+INSERT INTO public.blocks (blocker_id, blocked_id)
+VALUES ($1::uuid, $2::uuid)
+ON CONFLICT (blocker_id, blocked_id) DO NOTHING;`
+
+	tag, err := r.db.Exec(ctx, query, blockerID, blockedID)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23514" {
+			return false, fmt.Errorf("cannot block yourself: %s", pgErr.Message)
+		}
+		return false, fmt.Errorf("failed to block user: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// UnblockUser deletes a block edge. Returns whether a row was deleted.
+func (r *Repository) UnblockUser(ctx context.Context, blockerID, blockedID string) (bool, error) {
+	const query = `
+DELETE FROM public.blocks
+WHERE blocker_id = $1::uuid AND blocked_id = $2::uuid;`
+
+	tag, err := r.db.Exec(ctx, query, blockerID, blockedID)
+	if err != nil {
+		return false, fmt.Errorf("failed to unblock user: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// GetBlockedUsers returns users blocked by blockerID using keyset pagination on b.created_at DESC, b.blocked_id DESC.
+func (r *Repository) GetBlockedUsers(ctx context.Context, blockerID string, limit int, cursorTime *time.Time, cursorID string) ([]*UserDetail, error) {
+	args := []any{blockerID}
+	cursorClause := ""
+	limitPlaceholder := "$2"
+	if cursorTime != nil && cursorID != "" {
+		args = append(args, *cursorTime, cursorID)
+		cursorClause = "\n  AND (b.created_at, b.blocked_id) < ($2, $3::uuid)"
+		limitPlaceholder = "$4"
+	}
+	args = append(args, limit)
+
+	query := `
+SELECT u.id, u.username, u.email, u.display_name, u.bio, u.cover_color, u.cover_asset_id,
+       ca.storage_key, u.birthdate, u.avatar_asset_id,
+       aa.storage_key, u.role, u.follower_count, u.following_count,
+       u.created_at, b.created_at
+FROM public.blocks b
+JOIN public.users u ON u.id = b.blocked_id
+LEFT JOIN public.assets aa ON aa.id = u.avatar_asset_id
+LEFT JOIN public.assets ca ON ca.id = u.cover_asset_id
+WHERE b.blocker_id = $1::uuid
+  AND u.deleted_at IS NULL` + cursorClause + `
+ORDER BY b.created_at DESC, b.blocked_id DESC
+LIMIT ` + limitPlaceholder + `;`
+
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query blocked users: %w", err)
+	}
+	defer rows.Close()
+
+	var users []*UserDetail
+	for rows.Next() {
+		var u UserDetail
+		var edgeTime time.Time
+		if err := rows.Scan(
+			&u.ID,
+			&u.Username,
+			&u.Email,
+			&u.DisplayName,
+			&u.Bio,
+			&u.CoverColor,
+			&u.CoverAssetID,
+			&u.CoverStorageKey,
+			&u.Birthdate,
+			&u.AvatarAssetID,
+			&u.AvatarStorageKey,
+			&u.Role,
+			&u.FollowerCount,
+			&u.FollowingCount,
+			&u.CreatedAt,
+			&edgeTime,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan blocked user: %w", err)
+		}
+		u.EdgeCreatedAt = &edgeTime
+		users = append(users, &u)
+	}
+	return users, rows.Err()
+}
+
+// CreateFeedback inserts a feedback submission, optionally tied to a user.
+func (r *Repository) CreateFeedback(ctx context.Context, userID *string, category, message string) (*FeedbackItem, error) {
+	var userArg any
+	if userID != nil && *userID != "" {
+		userArg = *userID
+	}
+
+	const query = `
+INSERT INTO public.feedback (user_id, category, message)
+VALUES ($1::uuid, $2, $3)
+RETURNING id, user_id, category, message, created_at;`
+
+	var item FeedbackItem
+	if err := r.db.QueryRow(ctx, query, userArg, category, message).Scan(
+		&item.ID,
+		&item.UserID,
+		&item.Category,
+		&item.Message,
+		&item.CreatedAt,
+	); err != nil {
+		return nil, fmt.Errorf("failed to create feedback: %w", err)
+	}
+	return &item, nil
+}
+
+// AddHistory records an allowed user action (like, comment, repost) in public.user_history.
+func (r *Repository) AddHistory(ctx context.Context, userID string, action HistoryAction, entityType, entityID *string, metadata map[string]any) (*HistoryItem, error) {
+	if !action.IsValid() {
+		return nil, fmt.Errorf("invalid history action: %q", action)
+	}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	metaBytes, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal history metadata: %w", err)
+	}
+
+	var entityTypeArg any
+	if entityType != nil && *entityType != "" {
+		entityTypeArg = *entityType
+	}
+	var entityIDArg any
+	if entityID != nil && *entityID != "" {
+		entityIDArg = *entityID
+	}
+
+	const query = `
+INSERT INTO public.user_history (user_id, action, entity_type, entity_id, metadata)
+VALUES ($1::uuid, $2::public.history_action, $3, $4::uuid, $5::jsonb)
+RETURNING id, user_id, action::text, entity_type, entity_id, metadata, created_at;`
+
+	var item HistoryItem
+	var rawAction string
+	var rawMeta []byte
+	if err := r.db.QueryRow(ctx, query, userID, string(action), entityTypeArg, entityIDArg, string(metaBytes)).Scan(
+		&item.ID,
+		&item.UserID,
+		&rawAction,
+		&item.EntityType,
+		&item.EntityID,
+		&rawMeta,
+		&item.CreatedAt,
+	); err != nil {
+		return nil, fmt.Errorf("failed to insert user history: %w", err)
+	}
+	item.Action = HistoryAction(rawAction)
+
+	item.Metadata = map[string]any{}
+	if len(rawMeta) > 0 {
+		_ = json.Unmarshal(rawMeta, &item.Metadata)
+	}
+	return &item, nil
+}
+
+// DeleteHistoryByActionEntity removes matching action history entries when an underlying action
+// (such as a like, comment, or repost) is undone/deleted.
+func (r *Repository) DeleteHistoryByActionEntity(ctx context.Context, userID string, action HistoryAction, entityType, entityID string) (int64, error) {
+	if !action.IsValid() {
+		return 0, fmt.Errorf("invalid history action: %q", action)
+	}
+
+	const query = `
+DELETE FROM public.user_history
+WHERE user_id = $1::uuid
+  AND action = $2::public.history_action
+  AND entity_type = $3
+  AND entity_id = $4::uuid;`
+
+	tag, err := r.db.Exec(ctx, query, userID, string(action), entityType, entityID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to delete user history entry: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// GetUserHistory returns keyset-paginated activity history entries for userID ordered newest-first.
+func (r *Repository) GetUserHistory(ctx context.Context, userID string, limit int, cursorTime *time.Time, cursorID string) ([]*HistoryItem, error) {
+	args := []any{userID}
+	cursorClause := ""
+	limitPlaceholder := "$2"
+	if cursorTime != nil && cursorID != "" {
+		args = append(args, *cursorTime, cursorID)
+		cursorClause = "\n  AND (created_at, id) < ($2, $3::uuid)"
+		limitPlaceholder = "$4"
+	}
+	args = append(args, limit)
+
+	query := `
+SELECT id, user_id, action::text, entity_type, entity_id, metadata, created_at
+FROM public.user_history
+WHERE user_id = $1::uuid` + cursorClause + `
+ORDER BY created_at DESC, id DESC
+LIMIT ` + limitPlaceholder + `;`
+
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query user history: %w", err)
+	}
+	defer rows.Close()
+
+	var items []*HistoryItem
+	for rows.Next() {
+		var item HistoryItem
+		var rawAction string
+		var rawMeta []byte
+		if err := rows.Scan(
+			&item.ID,
+			&item.UserID,
+			&rawAction,
+			&item.EntityType,
+			&item.EntityID,
+			&rawMeta,
+			&item.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan user history row: %w", err)
+		}
+		item.Action = HistoryAction(rawAction)
+		item.Metadata = map[string]any{}
+		if len(rawMeta) > 0 {
+			_ = json.Unmarshal(rawMeta, &item.Metadata)
+		}
+		items = append(items, &item)
+	}
+	return items, rows.Err()
+}
+
+// ClearUserHistory deletes all history entries belonging to userID without affecting underlying actions.
+func (r *Repository) ClearUserHistory(ctx context.Context, userID string) (int64, error) {
+	const query = `DELETE FROM public.user_history WHERE user_id = $1::uuid;`
+	tag, err := r.db.Exec(ctx, query, userID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to clear user history: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

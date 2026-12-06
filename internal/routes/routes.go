@@ -19,7 +19,6 @@ type RouterConfig struct {
 	CommentController     *controllers.CommentController
 	AssetController       *controllers.AssetController
 	SearchController      *controllers.SearchController
-	Phase3Controller      *controllers.Phase3Controller
 	LocalStorage          *storage.LocalClient
 	JWTSecret             []byte
 }
@@ -80,8 +79,8 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 		}
 
 		// Feedback (OptionalAuth so authenticated users attach userId, guests still allowed)
-		if cfg.Phase3Controller != nil {
-			r.Handle(prefix+"/feedback", optionalAuth(http.HandlerFunc(cfg.Phase3Controller.CreateFeedback))).Methods(http.MethodPost)
+		if cfg.UserController != nil {
+			r.Handle(prefix+"/feedback", optionalAuth(http.HandlerFunc(cfg.UserController.CreateFeedback))).Methods(http.MethodPost)
 		}
 
 		// Search (with OptionalAuth)
@@ -112,22 +111,18 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 			r.Handle(prefix+path, requireAuth(handler)).Methods(methods...)
 		}
 
-		// Me
+		// Me, Blocks & History
 		if cfg.UserController != nil {
 			handleProtected("/me", cfg.UserController.GetMe, http.MethodGet)
 			handleProtected("/me", cfg.UserController.UpdateMe, http.MethodPatch)
 			handleProtected("/me", cfg.UserController.DeleteMe, http.MethodDelete)
 			handleProtected("/users/{id}/follow", cfg.UserController.Follow, http.MethodPut)
 			handleProtected("/users/{id}/follow", cfg.UserController.Unfollow, http.MethodDelete)
-		}
-
-		// Blocks & History
-		if cfg.Phase3Controller != nil {
-			handleProtected("/users/{id}/block", cfg.Phase3Controller.BlockUser, http.MethodPut)
-			handleProtected("/users/{id}/block", cfg.Phase3Controller.UnblockUser, http.MethodDelete)
-			handleProtected("/me/blocks", cfg.Phase3Controller.GetBlockedUsers, http.MethodGet)
-			handleProtected("/me/history", cfg.Phase3Controller.GetHistory, http.MethodGet)
-			handleProtected("/me/history", cfg.Phase3Controller.ClearHistory, http.MethodDelete)
+			handleProtected("/users/{id}/block", cfg.UserController.BlockUser, http.MethodPut)
+			handleProtected("/users/{id}/block", cfg.UserController.UnblockUser, http.MethodDelete)
+			handleProtected("/me/blocks", cfg.UserController.GetBlockedUsers, http.MethodGet)
+			handleProtected("/me/history", cfg.UserController.GetHistory, http.MethodGet)
+			handleProtected("/me/history", cfg.UserController.ClearHistory, http.MethodDelete)
 		}
 
 		// Posts & Feed
@@ -141,6 +136,8 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 			handleProtected("/posts/{id}/restore", cfg.PostController.RestorePost, http.MethodPost)
 			handleProtected("/posts/{id}/hide", cfg.PostController.HidePost, http.MethodPost)
 			handleProtected("/posts/{id}/hide", cfg.PostController.UnhidePost, http.MethodDelete)
+			handleProtected("/posts/{id}/repost", cfg.PostController.RepostPost, http.MethodPost)
+			handleProtected("/posts/{id}/repost", cfg.PostController.DeleteRepost, http.MethodDelete)
 		}
 
 		// Interactions

@@ -1018,3 +1018,126 @@ func TestRepository_UserSoftDeleteRestoreAndPermanentPurge(t *testing.T) {
 		t.Errorf("expected userB follower_count=0 and userC following_count=0, got %d and %d", bFollowers, cFollowing)
 	}
 }
+
+func TestIntegration_BlocksFeedbackHistoryEnumAndReposts(t *testing.T) {
+	f := setupDB(t)
+
+	userA := makeTestUser(t, f, "blka")
+	userB := makeTestUser(t, f, "blkb")
+	userC := makeTestUser(t, f, "blkc")
+
+	// 1. BlockUser (self-block rejected, idempotent insert, pagination, unblock)
+	if _, err := f.repo.BlockUser(f.ctx, userA.ID, userA.ID); err == nil {
+		t.Fatalf("expected self-block to fail")
+	}
+	// Verify DB check constraint directly as well
+	if _, err := f.appPool.Exec(f.ctx, `INSERT INTO public.blocks (blocker_id, blocked_id) VALUES ($1, $1)`, userA.ID); err == nil {
+		t.Fatalf("expected no_self_block DB constraint to reject self-block")
+	}
+
+	inserted, err := f.repo.BlockUser(f.ctx, userA.ID, userB.ID)
+	if err != nil || !inserted {
+		t.Fatalf("BlockUser(A->B) failed: inserted=%v err=%v", inserted, err)
+	}
+	inserted2, err := f.repo.BlockUser(f.ctx, userA.ID, userB.ID)
+	if err != nil || inserted2 {
+		t.Fatalf("duplicate BlockUser(A->B) expected inserted=false, got %v err=%v", inserted2, err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if _, err := f.repo.BlockUser(f.ctx, userA.ID, userC.ID); err != nil {
+		t.Fatalf("BlockUser(A->C) failed: %v", err)
+	}
+
+	page1, err := f.repo.GetBlockedUsers(f.ctx, userA.ID, 1, nil, "")
+	if err != nil || len(page1) != 1 || page1[0].ID != userC.ID {
+		t.Fatalf("expected page1=[C], got %+v err=%v", page1, err)
+	}
+	page2, err := f.repo.GetBlockedUsers(f.ctx, userA.ID, 10, page1[0].EdgeCreatedAt, page1[0].ID)
+	if err != nil || len(page2) != 1 || page2[0].ID != userB.ID {
+		t.Fatalf("expected page2=[B], got %+v err=%v", page2, err)
+	}
+
+	unblocked, err := f.repo.UnblockUser(f.ctx, userA.ID, userB.ID)
+	if err != nil || !unblocked {
+		t.Fatalf("UnblockUser(A->B) failed: unblocked=%v err=%v", unblocked, err)
+	}
+
+	// 2. Feedback (authenticated + anonymous + DB check constraint)
+	fbAnon, err := f.repo.CreateFeedback(f.ctx, nil, "bug", "Anon feedback")
+	if err != nil || fbAnon.UserID != nil {
+		t.Fatalf("CreateFeedback anon failed: %+v err=%v", fbAnon, err)
+	}
+	fbAuthed, err := f.repo.CreateFeedback(f.ctx, &userA.ID, "feature", "Dark mode")
+	if err != nil || fbAuthed.UserID == nil || *fbAuthed.UserID != userA.ID {
+		t.Fatalf("CreateFeedback authed failed: %+v err=%v", fbAuthed, err)
+	}
+
+	// 3. History enum enforcement + Add/Get/DeleteByActionEntity/Clear
+	if _, err := f.appPool.Exec(f.ctx, `INSERT INTO public.user_history (user_id, action) VALUES ($1::uuid, 'follow'::public.history_action)`, userA.ID); err == nil {
+		t.Fatalf("expected DB enum public.history_action to reject 'follow'")
+	}
+	if _, err := f.repo.AddHistory(f.ctx, userA.ID, models.HistoryAction("follow"), nil, nil, nil); err == nil {
+		t.Fatalf("expected AddHistory to reject invalid enum value")
+	}
+
+	postB, err := f.repo.CreatePost(f.ctx, userB.ID, "Original post by B", nil)
+	if err != nil {
+		t.Fatalf("CreatePost failed: %v", err)
+	}
+	postType := "post"
+	if _, err := f.repo.AddHistory(f.ctx, userA.ID, models.HistoryActionLike, &postType, &postB.ID, map[string]any{"postId": postB.ID}); err != nil {
+		t.Fatalf("AddHistory(like) failed: %v", err)
+	}
+	time.Sleep(15 * time.Millisecond)
+
+	// 4. Reposts (creates a new post with reposted_from_post_id, updates share_count via trigger, supports keyset & soft delete)
+	repost, err := f.repo.CreateRepost(f.ctx, userA.ID, postB.ID, "Quote repost", nil)
+	if err != nil {
+		t.Fatalf("CreateRepost failed: %v", err)
+	}
+	if repost.RepostedFromPostID == nil || *repost.RepostedFromPostID != postB.ID {
+		t.Fatalf("expected reposted_from_post_id=%s, got %v", postB.ID, repost.RepostedFromPostID)
+	}
+	if repost.RepostedFromPost == nil || repost.RepostedFromPost.ID != postB.ID {
+		t.Fatalf("expected hydrated RepostedFromPost=%s, got %+v", postB.ID, repost.RepostedFromPost)
+	}
+	var shareCount int
+	_ = f.appPool.QueryRow(f.ctx, `SELECT share_count FROM public.posts WHERE id = $1`, postB.ID).Scan(&shareCount)
+	if shareCount != 1 {
+		t.Fatalf("expected share_count=1 after CreateRepost, got %d", shareCount)
+	}
+
+	if _, err := f.repo.AddHistory(f.ctx, userA.ID, models.HistoryActionRepost, &postType, &repost.ID, map[string]any{"repostedFromPostId": postB.ID}); err != nil {
+		t.Fatalf("AddHistory(repost) failed: %v", err)
+	}
+
+	// Pagination on GetUserHistory
+	hPage1, err := f.repo.GetUserHistory(f.ctx, userA.ID, 1, nil, "")
+	if err != nil || len(hPage1) != 1 || hPage1[0].Action != models.HistoryActionRepost {
+		t.Fatalf("expected hPage1=[repost], got %+v err=%v", hPage1, err)
+	}
+	hPage2, err := f.repo.GetUserHistory(f.ctx, userA.ID, 10, &hPage1[0].CreatedAt, hPage1[0].ID)
+	if err != nil || len(hPage2) != 1 || hPage2[0].Action != models.HistoryActionLike {
+		t.Fatalf("expected hPage2=[like], got %+v err=%v", hPage2, err)
+	}
+
+	// SoftDeleteRepostsByUserAndOriginalPost decrements share_count
+	deletedIDs, err := f.repo.SoftDeleteRepostsByUserAndOriginalPost(f.ctx, userA.ID, postB.ID)
+	if err != nil || len(deletedIDs) != 1 || deletedIDs[0] != repost.ID {
+		t.Fatalf("SoftDeleteRepostsByUserAndOriginalPost failed: ids=%v err=%v", deletedIDs, err)
+	}
+	_ = f.appPool.QueryRow(f.ctx, `SELECT share_count FROM public.posts WHERE id = $1`, postB.ID).Scan(&shareCount)
+	if shareCount != 0 {
+		t.Fatalf("expected share_count=0 after soft-deleting repost, got %d", shareCount)
+	}
+
+	// DeleteHistoryByActionEntity deletes only matching action/entity
+	removed, err := f.repo.DeleteHistoryByActionEntity(f.ctx, userA.ID, models.HistoryActionRepost, "post", repost.ID)
+	if err != nil || removed != 1 {
+		t.Fatalf("expected DeleteHistoryByActionEntity to remove 1 row, got %d err=%v", removed, err)
+	}
+	cleared, err := f.repo.ClearUserHistory(f.ctx, userA.ID)
+	if err != nil || cleared != 1 {
+		t.Fatalf("expected ClearUserHistory to remove remaining 1 row, got %d err=%v", cleared, err)
+	}
+}
