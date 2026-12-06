@@ -4,87 +4,119 @@ A fully‑featured social media REST API built with **Go**, **PostgreSQL 16**, a
 
 ---
 
-## Quick Start
+## Quick Start (Run, Test & Swagger Docs)
 
 ### Prerequisites
 
-| Tool | Version |
+| Tool | Version / Notes |
 |---|---|
-| Go | ≥ 1.27 |
-| Docker | ≥ 24 (for testcontainers and local Postgres) |
-| (optional) Bruno | ≥ 1.x (API client, see `docs/api/`) |
+| Go | `>= 1.27` |
+| Docker & Docker Compose | `>= 24` (required for `testcontainers-go` unit/integration tests and the Compose stack) |
+| PostgreSQL 16 (`psql`) | Only needed if running the API directly on the host without Docker Compose |
 
-### 1. Clone & configure
+### 1. Configure Environment
 
 ```bash
-git clone https://github.com/TheAmgadX/Spill-Social-Media-Platform.git
-cd Spill-Social-Media-Platform
 cp .env.example .env
-# Edit .env — fill in real values for DATABASE_URL, JWT_SECRET, etc.
+# Edit .env if needed (set strong JWT_SECRET and OTP_HMAC_KEY values >= 32 chars).
+# Local disk storage (STORAGE_PROVIDER=local) works out of the box with no Supabase account.
 ```
 
-### 2. Run the database migration
+### 2. Run the Project
 
-Apply the schema to your PostgreSQL database (Supabase or local):
-
-```bash
-# Using psql against the migration connection:
-psql "$MIGRATION_DATABASE_URL" -f migrations/000001_init.up.sql
-```
-
-### 3. (Optional) Seed sample data
-
-```bash
-go run cmd/seed/main.go
-```
-
-### 4. Start the server
-
-```bash
-go run cmd/main.go
-# → Listening on :8080
-```
-
-### 5. Run the test suite
-
-Tests use [testcontainers‑go](https://github.com/testcontainers/testcontainers-go) to spin up an isolated Postgres 16 container automatically — **no manual database setup needed**.
-
-```bash
-go test -race -count=1 ./...
-```
-
-Expected output — 7 packages pass, 0 failures:
-
-```
-ok   internal/auth         1.0s
-ok   internal/controllers  12.6s
-ok   internal/middleware   1.0s
-ok   internal/models       9.2s
-ok   internal/routes       13.1s
-ok   internal/services     12.5s
-ok   internal/testhelper   12.4s
-```
-
-### 6. Run verification & performance benchmarks
-
-```bash
-go run cmd/verify/main.go
-```
-
-This runs the migration round‑trip (DOWN → UP), security checks, seeds benchmark data, and saves `EXPLAIN ANALYZE` outputs to `docs/perf/`.
-
----
-
-## DevOps & Observability
-
-### Docker Compose Stack
-
-Run the full local stack (PostgreSQL 16, Elasticsearch 8, Mailpit, Go API, and Prometheus):
+#### Option A — Docker Compose (recommended: Postgres, Elasticsearch, Mailpit, API, Prometheus)
 
 ```bash
 docker compose up -d --build
 docker compose ps
 ```
+
+- API server: `http://localhost:8080` (health check: `http://localhost:8080/health`)
+- Mailpit web inbox (OTP emails): `http://localhost:8025`
+- Prometheus metrics UI: `http://localhost:9090`
+- Uploaded/seeded images are persisted in `./uploads` and served under `http://localhost:8080/uploads/media/...`
+
+To stop the stack:
+
+```bash
+docker compose down
+```
+
+#### Option B — Run Locally with Go
+
+1. Apply database migrations (PostgreSQL 16):
+
+```bash
+psql "$MIGRATION_DATABASE_URL" -f migrations/000001_init.up.sql
+psql "$MIGRATION_DATABASE_URL" -f migrations/000002_user_soft_delete.up.sql
+```
+
+2. (Optional) Seed sample users, posts, comments, likes, and shared user/post images:
+
+```bash
+go run ./cmd/seed/main.go
+# Or with Makefile / custom count / reset:
+make seed
+go run ./cmd/seed/main.go -users=25 -reset
+```
+
+3. Start the API server:
+
+```bash
+go run ./cmd/main.go
+# or: make run
+# -> Listening on :8080
+```
+
+### 3. Running the Swagger Docs UI
+
+The interactive **Swagger UI** and OpenAPI specification are embedded directly in the Go server (`docs/embed.go`):
+
+1. Start the server (via `docker compose up -d --build`, `go run ./cmd/main.go`, or `make run`).
+2. Open **Swagger UI** in your browser:
+   - **Swagger UI:** `http://localhost:8080/docs` (also accessible via `/swagger`)
+   - **Raw OpenAPI 3.1.0 YAML:** `http://localhost:8080/docs/openapi.yaml`
+3. To test authenticated endpoints in Swagger UI:
+   - Select the `http://localhost:8080/api/v1` server in the **Servers** dropdown.
+   - Run `POST /auth/request-code` -> check Mailpit (`http://localhost:8025`) -> `POST /auth/verify` (and `POST /auth/signup` if new) to get an `accessToken`.
+   - Click **Authorize** (`BearerAuth`) and paste your `accessToken`.
+
+### 4. Running Unit & Integration Tests
+
+Unit and repository/controller/route tests use [testcontainers-go](https://github.com/testcontainers/testcontainers-go) to spin up isolated PostgreSQL 16 containers automatically (Docker daemon must be running):
+
+```bash
+go test $(go list ./... | grep -v '/tests/e2e') -race -count=1 -v
+# or: make test
+```
+
+Run static checks and formatting (matching CI):
+
+```bash
+gofmt -s -w .
+go vet ./...
+```
+
+### 5. Running End-to-End (E2E) Tests
+
+E2E tests live in `tests/e2e/` behind the `e2e` build tag and run against a live migrated PostgreSQL database (`TEST_DATABASE_URL`, falling back to `DATABASE_URL` in `.env` or environment):
+
+1. Ensure PostgreSQL is running and migrations (`000001_init.up.sql` and `000002_user_soft_delete.up.sql`) are applied (e.g. via `docker compose up -d postgres`).
+2. Run the E2E suite:
+
+```bash
+go test -tags=e2e -v ./tests/e2e/...
+# or: make test-e2e
+```
+
+### 6. Running Verification & Performance Benchmarks
+
+```bash
+go run ./cmd/verify/main.go
+# or: make verify
+```
+
+This runs the migration round-trip (`DOWN` -> `UP`), security checks, seeds benchmark data, and saves `EXPLAIN ANALYZE` outputs to `docs/perf/`.
 
 ---
 
@@ -97,7 +129,7 @@ See [`.env.example`](.env.example) for every variable with placeholder values. K
 | **App** | `APP_ENV`, `HTTP_PORT` |
 | **Database** | `DATABASE_URL` (runtime, pooler port 6543), `MIGRATION_DATABASE_URL` (migrations, port 5432) |
 | **Supabase** | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
-| **Storage** | `STORAGE_BUCKET`, `STORAGE_PUBLIC_BASE_URL`, `UPLOAD_MAX_BYTES`, `UPLOAD_PENDING_TTL` |
+| **Storage** | `STORAGE_PROVIDER` (`local` or `supabase`), `STORAGE_LOCAL_DIR`, `STORAGE_UPLOAD_BASE_URL`, `STORAGE_BUCKET`, `STORAGE_PUBLIC_BASE_URL`, `UPLOAD_MAX_BYTES`, `UPLOAD_PENDING_TTL` |
 | **Auth/JWT** | `JWT_SECRET`, `JWT_ISSUER`, `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL`, `SIGNUP_TOKEN_TTL` |
 | **OTP** | `OTP_HMAC_KEY`, `OTP_TTL`, `OTP_MAX_ATTEMPTS`, `OTP_RESEND_COOLDOWN` |
 | **Mail** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `MAILER` |
@@ -179,13 +211,13 @@ The complete system design document is at [`docs/system-design.md`](docs/system-
 
 | Area | Endpoints |
 |---|---|
-| **Auth** | `POST /auth/request-code`, `/auth/verify`, `/auth/signup`, `/auth/refresh`, `/auth/logout` |
-| **Users** | `GET /users/{username}`, `GET/PATCH /me`, `PUT/DELETE /users/{id}/follow`, `GET /users/{id}/followers`, `/following` |
+| **Auth** | `POST /auth/request-code`, `/auth/verify`, `/auth/restore`, `/auth/signup`, `/auth/refresh`, `/auth/logout` |
+| **Users** | `GET /users/{username}`, `GET/PATCH/DELETE /me`, `PUT/DELETE /users/{id}/follow`, `GET /users/{id}/followers`, `/following` |
 | **Posts** | `POST /posts`, `GET/PATCH/DELETE /posts/{id}`, `GET /feed`, `GET /users/{id}/posts` |
 | **Interactions** | `PUT/DELETE /posts/{id}/like`, `POST /posts/{id}/share`, `GET/POST /posts/{id}/comments`, `DELETE /comments/{id}` |
-| **Assets** | `POST /assets`, `POST /assets/{id}/complete` |
+| **Assets** | `POST /assets`, `POST /assets/{id}/complete`, `PUT /storage/upload/{bucket}/{key}` & `GET /uploads/{bucket}/{key}` (local provider) |
 | **Search** | `GET /search?q=&type=users\|posts\|comments` |
-| **System** | `GET /`, `GET /health`, `GET /metrics` (root `/` only) |
+| **Docs & System** | `GET /docs`, `GET /docs/openapi.yaml`, `GET /`, `GET /health`, `GET /metrics` |
 
 All routes are also mounted under `/api/v1/` prefix.
 

@@ -49,11 +49,7 @@ func (s *UserService) SetStorageClient(client storage.StorageClient) {
 }
 
 func (s *UserService) AssetURL(storageKey *string) *string {
-	if storageKey == nil || *storageKey == "" {
-		return nil
-	}
-	url := fmt.Sprintf("%s/%s", s.storagePublicBaseURL, *storageKey)
-	return &url
+	return optionalAssetURL(s.storagePublicBaseURL, storageKey)
 }
 
 func (s *UserService) GetProfile(ctx context.Context, username string) (*views.PublicUserResponse, error) {

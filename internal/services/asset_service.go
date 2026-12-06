@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/models"
@@ -32,8 +33,25 @@ func NewAssetService(repo AssetRepository, storageClient storage.StorageClient, 
 		repo:                 repo,
 		storageClient:        storageClient,
 		storageBucket:        storageBucket,
-		storagePublicBaseURL: storagePublicBaseURL,
+		storagePublicBaseURL: strings.TrimRight(storagePublicBaseURL, "/"),
 	}
+}
+
+func formatAssetURL(baseURL, storageKey string) string {
+	cleanBase := strings.TrimRight(baseURL, "/")
+	cleanKey := strings.TrimLeft(storageKey, "/")
+	if cleanBase == "" {
+		return "/" + cleanKey
+	}
+	return cleanBase + "/" + cleanKey
+}
+
+func optionalAssetURL(baseURL string, storageKey *string) *string {
+	if storageKey == nil || *storageKey == "" {
+		return nil
+	}
+	u := formatAssetURL(baseURL, *storageKey)
+	return &u
 }
 
 func (s *AssetService) CreateAsset(ctx context.Context, ownerID, kind, mimeType string, sizeBytes int64) (string, string, error) {
@@ -61,9 +79,10 @@ func (s *AssetService) CreateAsset(ctx context.Context, ownerID, kind, mimeType 
 		return "", "", fmt.Errorf("failed to save asset record: %w", err)
 	}
 
-	// Obtain signed PUT upload URL from Supabase Storage API
+	// Obtain signed PUT upload URL from storage provider
 	signedURL, err := s.storageClient.CreateSignedUploadURL(ctx, s.storageBucket, storageKey)
 	if err != nil {
+		_ = s.repo.DeleteAssets(ctx, []string{assetID})
 		return "", "", fmt.Errorf("failed to obtain presigned upload URL: %w", err)
 	}
 
@@ -110,7 +129,7 @@ func (s *AssetService) CompleteAsset(ctx context.Context, assetID, currentUserID
 		return "", fmt.Errorf("failed to mark asset ready: %w", err)
 	}
 
-	publicURL := fmt.Sprintf("%s/%s", s.storagePublicBaseURL, completed.StorageKey)
+	publicURL := formatAssetURL(s.storagePublicBaseURL, completed.StorageKey)
 	return publicURL, nil
 }
 

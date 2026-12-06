@@ -49,11 +49,7 @@ func (s *PostService) SetIndexer(indexer SearchIndexer) {
 }
 
 func (s *PostService) ToPostResponse(p *models.PostDetail) views.PostResponse {
-	var avatarURL *string
-	if p.AuthorAvatarStorageKey != nil && *p.AuthorAvatarStorageKey != "" {
-		u := fmt.Sprintf("%s/%s", s.storagePublicBaseURL, *p.AuthorAvatarStorageKey)
-		avatarURL = &u
-	}
+	avatarURL := optionalAssetURL(s.storagePublicBaseURL, p.AuthorAvatarStorageKey)
 
 	author := views.PublicUserResponse{
 		ID:             p.AuthorID,
@@ -70,7 +66,7 @@ func (s *PostService) ToPostResponse(p *models.PostDetail) views.PostResponse {
 	for _, a := range p.Assets {
 		assets = append(assets, views.AssetResponse{
 			ID:        a.ID,
-			URL:       fmt.Sprintf("%s/%s", s.storagePublicBaseURL, a.StorageKey),
+			URL:       formatAssetURL(s.storagePublicBaseURL, a.StorageKey),
 			MimeType:  a.MimeType,
 			SizeBytes: a.SizeBytes,
 			Status:    a.Status,

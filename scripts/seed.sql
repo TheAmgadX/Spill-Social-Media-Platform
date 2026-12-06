@@ -42,17 +42,25 @@ SELECT
   u.id,
   'avatar',
   'media',
-  'u/' || u.id::text || '/' || extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-avatar-file-' || u.id::text)::text || '.webp',
-  'avatar_' || u.rn || '.webp',
-  'image/webp',
-  102400 + ((u.rn * 137) % 400000),
-  512,
-  512,
-  encode(extensions.digest('avatar-sha-' || u.id::text, 'sha256'), 'hex'),
+  'u/' || u.id::text || '/' || extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-avatar-file-' || u.id::text)::text || '.png',
+  'default-image.png',
+  'image/png',
+  3003,
+  256,
+  256,
+  'c55d803d303303d23adac21f73d6fbac03bb34ad3f6405e229529fd47b7dfa32',
   'ready',
   now()
 FROM target_users u
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (id) DO UPDATE
+SET storage_bucket    = EXCLUDED.storage_bucket,
+    storage_key       = EXCLUDED.storage_key,
+    original_filename = EXCLUDED.original_filename,
+    mime_type         = EXCLUDED.mime_type,
+    size_bytes        = EXCLUDED.size_bytes,
+    width_px          = EXCLUDED.width_px,
+    height_px         = EXCLUDED.height_px,
+    sha256            = EXCLUDED.sha256;
 
 -- Attach ready avatars to users (satisfies trg_users_avatar_guard)
 WITH target_users AS (
@@ -81,17 +89,25 @@ SELECT
   u.id,
   'post_image',
   'media',
-  'u/' || u.id::text || '/' || extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-file-' || u.id::text)::text || '.jpg',
-  'photo_' || u.rn || '.jpg',
-  'image/jpeg',
-  245760 + ((u.rn * 251) % 900000),
-  1280,
-  720,
-  encode(extensions.digest('post-img-sha-' || u.id::text, 'sha256'), 'hex'),
+  'u/' || u.id::text || '/' || extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-file-' || u.id::text)::text || '.png',
+  'default-image.png',
+  'image/png',
+  3003,
+  256,
+  256,
+  'c55d803d303303d23adac21f73d6fbac03bb34ad3f6405e229529fd47b7dfa32',
   'ready',
   now()
 FROM target_users u
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (id) DO UPDATE
+SET storage_bucket    = EXCLUDED.storage_bucket,
+    storage_key       = EXCLUDED.storage_key,
+    original_filename = EXCLUDED.original_filename,
+    mime_type         = EXCLUDED.mime_type,
+    size_bytes        = EXCLUDED.size_bytes,
+    width_px          = EXCLUDED.width_px,
+    height_px         = EXCLUDED.height_px,
+    sha256            = EXCLUDED.sha256;
 
 -- 5. Follows (3 follows per user; trg_follows_counter updates counts)
 WITH target_users AS (

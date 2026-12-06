@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/TheAmgadX/Spill-Social-Media-Platform/docs"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/controllers"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/middleware"
+	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/storage"
 	"github.com/gorilla/mux"
 )
 
@@ -18,14 +20,25 @@ type RouterConfig struct {
 	AssetController       *controllers.AssetController
 	SearchController      *controllers.SearchController
 	Phase3Controller      *controllers.Phase3Controller
+	LocalStorage          *storage.LocalClient
 	JWTSecret             []byte
 }
 
 func SetupRouter(cfg RouterConfig) *mux.Router {
 	r := mux.NewRouter()
 
-	// Max request body size 1MB for all JSON payloads
-	r.Use(middleware.MaxBytes(1 << 20))
+	// Max request body size 1MB for JSON API payloads; local binary uploads enforce 5MB in LocalClient.
+	maxJSONBytes := middleware.MaxBytes(1 << 20)
+	r.Use(func(next http.Handler) http.Handler {
+		limited := maxJSONBytes(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if strings.HasPrefix(req.URL.Path, "/storage/upload/") {
+				next.ServeHTTP(w, req)
+				return
+			}
+			limited.ServeHTTP(w, req)
+		})
+	})
 
 	r.MethodNotAllowedHandler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		probeMethods := []string{
@@ -153,6 +166,20 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 	// Register /api/v1 routes and root routes directly on r (avoids gorilla/mux subrouter ErrMethodMismatch masking)
 	registerRoutes("/api/v1")
 	registerRoutes("")
+
+	// Local object storage routes (active when STORAGE_PROVIDER=local)
+	if cfg.LocalStorage != nil {
+		r.PathPrefix("/storage/upload/").HandlerFunc(cfg.LocalStorage.HandleSignedUpload).Methods(http.MethodPut)
+		r.PathPrefix("/uploads/").HandlerFunc(cfg.LocalStorage.HandlePublicRead).Methods(http.MethodGet, http.MethodHead)
+	}
+
+	// Interactive API documentation (Swagger UI + OpenAPI spec)
+	r.HandleFunc("/docs", docs.ServeSwaggerUI).Methods(http.MethodGet)
+	r.HandleFunc("/docs/", docs.ServeSwaggerUI).Methods(http.MethodGet)
+	r.HandleFunc("/docs/openapi.yaml", docs.ServeOpenAPISpec).Methods(http.MethodGet)
+	r.HandleFunc("/swagger", func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, "/docs", http.StatusMovedPermanently)
+	}).Methods(http.MethodGet)
 
 	return r
 }

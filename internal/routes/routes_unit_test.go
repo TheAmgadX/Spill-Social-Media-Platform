@@ -10,6 +10,7 @@ import (
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/config"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/controllers"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/services"
+	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/storage"
 )
 
 func TestSetupRouter_MethodNotAllowedAndAllowHeader(t *testing.T) {
@@ -132,5 +133,61 @@ func TestAccountLifecycleRoutes_AuthAndValidation(t *testing.T) {
 		if rr.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("POST %s invalid code: expected 422, got %d", path, rr.Code)
 		}
+	}
+}
+
+func TestDocsAndLocalStorageRoutes(t *testing.T) {
+	secret := []byte("01234567890123456789012345678901")
+	localStore := storage.NewLocalClient(t.TempDir(), "http://example.test/storage/upload", secret)
+	r := SetupRouter(RouterConfig{
+		LocalStorage: localStore,
+		JWTSecret:    secret,
+	})
+
+	// Swagger UI HTML
+	req := httptest.NewRequest(http.MethodGet, "/docs", nil)
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "SwaggerUIBundle") {
+		t.Fatalf("GET /docs: expected 200 with SwaggerUIBundle, got %d", rr.Code)
+	}
+
+	// OpenAPI YAML
+	req = httptest.NewRequest(http.MethodGet, "/docs/openapi.yaml", nil)
+	rr = httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "openapi: 3.1.0") {
+		t.Fatalf("GET /docs/openapi.yaml: expected 200 with openapi spec, got %d", rr.Code)
+	}
+
+	// /swagger redirects to /docs
+	req = httptest.NewRequest(http.MethodGet, "/swagger", nil)
+	rr = httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusMovedPermanently || rr.Header().Get("Location") != "/docs" {
+		t.Fatalf("GET /swagger: expected 301 -> /docs, got %d (%q)", rr.Code, rr.Header().Get("Location"))
+	}
+
+	// Local upload > 1MB (1.5MB) is allowed on /storage/upload/ (not blocked by 1MB JSON limit)
+	key := "u/550e8400-e29b-41d4-a716-446655440000/large.png"
+	signedURL, err := localStore.CreateSignedUploadURL(req.Context(), "media", key)
+	if err != nil {
+		t.Fatalf("CreateSignedUploadURL failed: %v", err)
+	}
+	targetPath := strings.TrimPrefix(signedURL, "http://example.test")
+	payload := bytes.Repeat([]byte("x"), 1500*1024)
+	putReq := httptest.NewRequest(http.MethodPut, targetPath, bytes.NewReader(payload))
+	putRR := httptest.NewRecorder()
+	r.ServeHTTP(putRR, putReq)
+	if putRR.Code != http.StatusOK {
+		t.Fatalf("PUT 1.5MB to %s: expected 200, got %d (%s)", targetPath, putRR.Code, putRR.Body.String())
+	}
+
+	// Uploaded file is served at /uploads/media/...
+	getReq := httptest.NewRequest(http.MethodGet, "/uploads/media/"+key, nil)
+	getRR := httptest.NewRecorder()
+	r.ServeHTTP(getRR, getReq)
+	if getRR.Code != http.StatusOK || getRR.Body.Len() != len(payload) {
+		t.Fatalf("GET /uploads/media/%s: expected 200 with %d bytes, got %d (%d bytes)", key, len(payload), getRR.Code, getRR.Body.Len())
 	}
 }

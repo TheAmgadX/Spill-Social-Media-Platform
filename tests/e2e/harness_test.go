@@ -257,6 +257,16 @@ func loadE2EConfig(t *testing.T) *config.Config {
 
 func newE2EEnv(t *testing.T) *e2eEnv {
 	t.Helper()
+	return newE2EEnvWithMode(t, false)
+}
+
+func newLocalStorageE2EEnv(t *testing.T) *e2eEnv {
+	t.Helper()
+	return newE2EEnvWithMode(t, true)
+}
+
+func newE2EEnvWithMode(t *testing.T, useLocalStorage bool) *e2eEnv {
+	t.Helper()
 
 	cfg := loadE2EConfig(t)
 	ctx := context.Background()
@@ -266,14 +276,82 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		t.Fatalf("failed to connect to PostgreSQL: %v", err)
 	}
 
-	stubStore := newStubStorageServer()
-	cfg.SupabaseURL = stubStore.server.URL
-	cfg.SupabaseServiceRoleKey = "e2e-service-role-key"
-	cfg.StoragePublicBaseURL = fmt.Sprintf("%s/storage/v1/object/public/%s", stubStore.server.URL, cfg.StorageBucket)
+	var (
+		stubStore     *stubStorageServer
+		storageClient storage.StorageClient
+		localStore    *storage.LocalClient
+		localDir      string
+	)
+	if useLocalStorage {
+		localDir = t.TempDir()
+		// Create placeholder with zero URL first; updated once httptest server URL is known.
+		localStore = storage.NewLocalClient(localDir, "", cfg.JWTSecret)
+		storageClient = localStore
+	} else {
+		stubStore = newStubStorageServer()
+		cfg.SupabaseURL = stubStore.server.URL
+		cfg.SupabaseServiceRoleKey = "e2e-service-role-key"
+		cfg.StoragePublicBaseURL = fmt.Sprintf("%s/storage/v1/object/public/%s", stubStore.server.URL, cfg.StorageBucket)
+		storageClient = storage.NewClient(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
+	}
 
 	stubMail := newStubMailer()
-	storageClient := storage.NewClient(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 	repo := models.NewRepository(appPool.Pool)
+
+	// Use pointer wrapper or build server after setting StoragePublicBaseURL for local storage.
+	var server *httptest.Server
+	if useLocalStorage {
+		// Reserve listener address by starting httptest.NewUnstartedServer first so local URLs match server.URL.
+		placeholder := httptest.NewUnstartedServer(nil)
+		baseURL := "http://" + placeholder.Listener.Addr().String()
+		cfg.StoragePublicBaseURL = fmt.Sprintf("%s/uploads/%s", baseURL, cfg.StorageBucket)
+		cfg.StorageUploadBaseURL = fmt.Sprintf("%s/storage/upload", baseURL)
+		localStore = storage.NewLocalClient(localDir, cfg.StorageUploadBaseURL, cfg.JWTSecret)
+		storageClient = localStore
+
+		authService := services.NewAuthService(repo, stubMail, cfg)
+		userService := services.NewUserService(repo, cfg.StoragePublicBaseURL)
+		userService.SetStorageClient(storageClient)
+		postService := services.NewPostService(repo, cfg.StoragePublicBaseURL)
+		commentService := services.NewCommentService(repo, cfg.StoragePublicBaseURL)
+		assetService := services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL)
+		searchService := services.NewSearchService(repo, cfg.StoragePublicBaseURL)
+
+		r := routes.SetupRouter(routes.RouterConfig{
+			AuthController:        controllers.NewAuthController(authService, cfg.JWTSecret),
+			UserController:        controllers.NewUserController(userService),
+			PostController:        controllers.NewPostController(postService),
+			InteractionController: controllers.NewInteractionController(postService),
+			CommentController:     controllers.NewCommentController(commentService),
+			AssetController:       controllers.NewAssetController(assetService),
+			SearchController:      controllers.NewSearchController(searchService),
+			LocalStorage:          localStore,
+			JWTSecret:             cfg.JWTSecret,
+		})
+		r.Use(middleware.RequestID)
+		r.Use(middleware.RealIP)
+		r.Use(middleware.Logger)
+		r.Use(middleware.Recoverer)
+		r.Use(middleware.Timeout(60 * time.Second))
+
+		placeholder.Config.Handler = r
+		placeholder.Start()
+		server = placeholder
+
+		env := &e2eEnv{
+			server:      server,
+			mailer:      stubMail,
+			pool:        appPool.Pool,
+			cfg:         cfg,
+			userService: userService,
+		}
+		t.Cleanup(func() {
+			server.Close()
+			env.cleanupDB()
+			appPool.Close()
+		})
+		return env
+	}
 
 	authService := services.NewAuthService(repo, stubMail, cfg)
 	userService := services.NewUserService(repo, cfg.StoragePublicBaseURL)
@@ -301,7 +379,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(60 * time.Second))
 
-	server := httptest.NewServer(r)
+	server = httptest.NewServer(r)
 
 	env := &e2eEnv{
 		server:        server,

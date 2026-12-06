@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/models"
@@ -37,11 +36,7 @@ func (s *CommentService) SetIndexer(indexer SearchIndexer) {
 }
 
 func (s *CommentService) ToCommentResponse(c *models.CommentDetail) views.CommentResponse {
-	var avatarURL *string
-	if c.AuthorAvatarStorageKey != nil && *c.AuthorAvatarStorageKey != "" {
-		u := fmt.Sprintf("%s/%s", s.storagePublicBaseURL, *c.AuthorAvatarStorageKey)
-		avatarURL = &u
-	}
+	avatarURL := optionalAssetURL(s.storagePublicBaseURL, c.AuthorAvatarStorageKey)
 
 	author := views.PublicUserResponse{
 		ID:             c.AuthorID,
