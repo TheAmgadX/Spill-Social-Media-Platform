@@ -10,6 +10,7 @@ import (
 
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/assets"
 	"github.com/TheAmgadX/Spill-Social-Media-Platform/internal/views"
+	"github.com/google/uuid"
 )
 
 // TestAssetUploadAndPostLifecycle covers Journey 2:
@@ -178,5 +179,103 @@ func TestUserAvatarUploadWithLocalStorage(t *testing.T) {
 	}
 	if !bytes.Equal(gotBytes, payload) {
 		t.Fatalf("downloaded avatar bytes (%d) do not match uploaded PNG (%d)", len(gotBytes), len(payload))
+	}
+}
+
+// TestPostImageAndCoverUploadWithLocalStorage exercises post_image upload, post attachment,
+// and coverAssetId attachment/clearing against the built-in local storage provider.
+func TestPostImageAndCoverUploadWithLocalStorage(t *testing.T) {
+	env := newLocalStorageE2EEnv(t)
+	user := env.registerUser(t, "postimg")
+	payload := assets.DefaultSeedImage
+
+	uploadLocalPostImage := func() views.CompleteAssetResponse {
+		resp := env.doJSON(t, user.Client, http.MethodPost, "/assets", user.AccessToken, map[string]any{
+			"mimeType":  "image/png",
+			"sizeBytes": len(payload),
+			"kind":      "post_image",
+		})
+		requireStatus(t, resp, http.StatusCreated, "POST /assets (post_image)")
+		createRes := decodeJSON[views.CreateAssetResponse](t, resp)
+
+		putResp := env.doRawPut(t, createRes.PresignedPutURL, payload)
+		requireStatus(t, putResp, http.StatusOK, "PUT local presignedPutUrl (post_image)")
+		_ = readBodyString(t, putResp)
+
+		resp = env.doJSON(t, user.Client, http.MethodPost, "/assets/"+createRes.AssetID+"/complete", user.AccessToken, nil)
+		requireStatus(t, resp, http.StatusOK, "POST /assets/{id}/complete (post_image)")
+		completeRes := decodeJSON[views.CompleteAssetResponse](t, resp)
+		if completeRes.URL == "" {
+			t.Fatalf("expected non-empty URL from CompleteAsset")
+		}
+		return completeRes
+	}
+
+	// 1. Upload post_image and attach to a post
+	postAsset := uploadLocalPostImage()
+	resp := env.doJSON(t, user.Client, http.MethodPost, "/posts", user.AccessToken, map[string]any{
+		"body":     "Local storage post image test",
+		"assetIds": []string{postAsset.AssetID},
+	})
+	requireStatus(t, resp, http.StatusCreated, "POST /posts (local post_image)")
+	createdPost := decodeJSON[views.PostResponse](t, resp)
+	if len(createdPost.Assets) != 1 || createdPost.Assets[0].URL != postAsset.URL {
+		t.Fatalf("unexpected post assets: %+v (want url=%q)", createdPost.Assets, postAsset.URL)
+	}
+
+	// Verify GET /uploads/... serves the exact post image bytes
+	imgResp, err := user.Client.Get(createdPost.Assets[0].URL)
+	if err != nil {
+		t.Fatalf("GET %s failed: %v", createdPost.Assets[0].URL, err)
+	}
+	gotBytes, err := io.ReadAll(imgResp.Body)
+	imgResp.Body.Close()
+	if err != nil || imgResp.StatusCode != http.StatusOK || !bytes.Equal(gotBytes, payload) {
+		t.Fatalf("GET %s: status=%d len=%d err=%v", createdPost.Assets[0].URL, imgResp.StatusCode, len(gotBytes), err)
+	}
+
+	// 2. Upload a second post_image and attach as user coverAssetId via PATCH /me
+	coverAsset := uploadLocalPostImage()
+	resp = env.doJSON(t, user.Client, http.MethodPatch, "/me", user.AccessToken, map[string]any{
+		"coverAssetId": coverAsset.AssetID,
+	})
+	requireStatus(t, resp, http.StatusOK, "PATCH /me (coverAssetId)")
+	meUpdated := decodeJSON[views.PrivateUserResponse](t, resp)
+	if meUpdated.CoverURL == nil || *meUpdated.CoverURL != coverAsset.URL {
+		t.Fatalf("expected coverUrl=%q, got %v", coverAsset.URL, meUpdated.CoverURL)
+	}
+
+	// Verify GET /users/{username} exposes coverUrl and fetching it returns exact PNG bytes
+	resp = env.doJSON(t, user.Client, http.MethodGet, "/users/"+user.Username, "", nil)
+	requireStatus(t, resp, http.StatusOK, "GET /users/{username}")
+	profile := decodeJSON[views.PublicUserResponse](t, resp)
+	if profile.CoverURL == nil || *profile.CoverURL != coverAsset.URL {
+		t.Fatalf("expected public coverUrl=%q, got %v", coverAsset.URL, profile.CoverURL)
+	}
+	coverResp, err := user.Client.Get(*profile.CoverURL)
+	if err != nil {
+		t.Fatalf("GET %s failed: %v", *profile.CoverURL, err)
+	}
+	coverBytes, err := io.ReadAll(coverResp.Body)
+	coverResp.Body.Close()
+	if err != nil || coverResp.StatusCode != http.StatusOK || !bytes.Equal(coverBytes, payload) {
+		t.Fatalf("GET %s: status=%d len=%d err=%v", *profile.CoverURL, coverResp.StatusCode, len(coverBytes), err)
+	}
+
+	// 3. Nonexistent coverAssetId must return 422 (not 500)
+	resp = env.doJSON(t, user.Client, http.MethodPatch, "/me", user.AccessToken, map[string]any{
+		"coverAssetId": uuid.NewString(),
+	})
+	requireStatus(t, resp, http.StatusUnprocessableEntity, "PATCH /me (nonexistent coverAssetId)")
+	_ = readBodyString(t, resp)
+
+	// 4. Clear coverAssetId with null
+	resp = env.doJSON(t, user.Client, http.MethodPatch, "/me", user.AccessToken, map[string]any{
+		"coverAssetId": nil,
+	})
+	requireStatus(t, resp, http.StatusOK, "PATCH /me (clear coverAssetId)")
+	meCleared := decodeJSON[views.PrivateUserResponse](t, resp)
+	if meCleared.CoverURL != nil {
+		t.Fatalf("expected coverUrl=nil after clear, got %v", *meCleared.CoverURL)
 	}
 }

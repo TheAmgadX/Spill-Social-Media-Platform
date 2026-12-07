@@ -8087,34 +8087,12 @@
             ],
             "body": {
               "mode": "file",
-              "file": {
-                "src": "/C:/Users/Yomna/Pictures/pngtree-cute-cartoon-girl-with-big-eyes-looking-up-png-image_14149087.png"
-              }
+              "file": {}
             },
             "url": {
-              "raw": "http://localhost:8080/storage/upload/media/u/bc1850ed-5118-488f-80d7-b4c498c736bd/8ef15d54-f6c5-45ee-b6d4-28f6dce41995.png?expires=1796639547&sig=e9f80841dff42a8cabb6dd44d225f0894d618bf910a42280b45026ed10a88b6e",
-              "protocol": "http",
+              "raw": "{{uploadUrl}}",
               "host": [
-                "localhost"
-              ],
-              "port": "8080",
-              "path": [
-                "storage",
-                "upload",
-                "media",
-                "u",
-                "bc1850ed-5118-488f-80d7-b4c498c736bd",
-                "8ef15d54-f6c5-45ee-b6d4-28f6dce41995.png"
-              ],
-              "query": [
-                {
-                  "key": "expires",
-                  "value": "1796639547"
-                },
-                {
-                  "key": "sig",
-                  "value": "e9f80841dff42a8cabb6dd44d225f0894d618bf910a42280b45026ed10a88b6e"
-                }
+                "{{uploadUrl}}"
               ]
             }
           },
@@ -8315,8 +8293,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status is one of [201, 422]', function () { pm.expect([201, 422]).to.include(pm.response.code); });",
-                  "if (pm.response.code === 201) { pm.collectionVariables.set('assetId', pm.response.json().assetId); pm.collectionVariables.set('uploadUrl', pm.response.json().presignedPutUrl); }"
+                  "pm.test('Status is 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Body has assetId', function () { pm.expect(pm.response.json()).to.have.property('assetId'); });",
+                  "pm.test('Body has presignedPutUrl', function () { pm.expect(pm.response.json()).to.have.property('presignedPutUrl'); });",
+                  "pm.collectionVariables.set('assetId', pm.response.json().assetId);",
+                  "pm.collectionVariables.set('uploadUrl', pm.response.json().presignedPutUrl);"
                 ]
               }
             }
@@ -8406,7 +8387,10 @@
               "file": {}
             },
             "url": {
-              "raw": ""
+              "raw": "{{uploadUrl}}",
+              "host": [
+                "{{uploadUrl}}"
+              ]
             }
           },
           "response": []
@@ -8540,7 +8524,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });"
+                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('coverUrl cleared', function () { pm.expect(pm.response.json().coverUrl || null).to.eql(null); });"
                 ]
               }
             }
@@ -8587,9 +8572,250 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "13b.11 POST /assets (post_image)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('assetSizeBytes')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Body has assetId', function () { pm.expect(pm.response.json()).to.have.property('assetId'); });",
+                  "pm.test('Body has presignedPutUrl', function () { pm.expect(pm.response.json()).to.have.property('presignedPutUrl'); });",
+                  "pm.collectionVariables.set('assetId', pm.response.json().assetId);",
+                  "pm.collectionVariables.set('uploadUrl', pm.response.json().presignedPutUrl);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"mimeType\": \"image/png\", \"sizeBytes\": {{assetSizeBytes}}, \"kind\": \"post_image\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/assets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "assets"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "13b.12 PUT the post image file (select your PNG in Body > Binary)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('uploadUrl')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "image/png"
+              }
+            ],
+            "body": {
+              "mode": "file",
+              "file": {}
+            },
+            "url": {
+              "raw": "{{uploadUrl}}",
+              "host": [
+                "{{uploadUrl}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "13b.13 POST /assets/{id}/complete (post_image)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('assetId')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Body has url', function () { pm.expect(pm.response.json()).to.have.property('url'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/assets/{{assetId}}/complete",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "assets",
+                "{{assetId}}",
+                "complete"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "13b.14 POST /posts with assetIds",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('assetId')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Post has attached asset', function () { const j = pm.response.json(); pm.expect(j.assets).to.be.an('array').with.lengthOf(1); pm.expect(j.assets[0].id).to.eql(pm.collectionVariables.get('assetId')); pm.expect(j.assets[0].status).to.eql('ready'); });",
+                  "pm.collectionVariables.set('tmpPostId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"body\": \"Postman post with attached local-storage image\",\n  \"assetIds\": [\"{{assetId}}\"]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/posts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "posts"
+              ]
+            }
+          },
+          "response": []
         }
       ],
-      "description": "Local storage is used when STORAGE_PROVIDER=local. Steps: 1) find a small .png file on your computer and note its size in bytes (right-click, Properties); put that number in the collection variable assetSizeBytes. 2) Run 13b.1. 3) In 13b.2 open the Body tab, choose Binary, and select that same file. 4) Run 13b.2, 13b.3, 13b.4. Then repeat for the cover (13b.5 to 13b.8)."
+      "description": "Local storage is used when STORAGE_PROVIDER=local. Steps: 1) Find a small .png file on your computer and put its exact byte size in the collection variable assetSizeBytes. 2) Select that exact PNG file in Body > binary for requests 13b.2, 13b.7, and 13b.12. 3) Run 13b.1 -> 13b.5 for avatar, 13b.6 -> 13b.10 for cover (coverAssetId), and 13b.11 -> 13b.14 for post_image + POST /posts. Do NOT reuse an old upload URL: 13b.1, 13b.6, and 13b.11 each set {{uploadUrl}} and {{assetId}} automatically."
     },
     {
       "name": "14 - Cleanup and logout (run last)",

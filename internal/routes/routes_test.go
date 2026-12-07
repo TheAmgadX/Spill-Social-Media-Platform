@@ -860,6 +860,91 @@ VALUES ($1, $2, 'post_image', 'media', $3, 'image/png', 1024, 'ready', now())`,
 	}
 }
 
+func TestProfileCoverAssetValidation(t *testing.T) {
+	f := setupFixture(t)
+	ctx := context.Background()
+
+	// 1. Nonexistent coverAssetId must return 422 (not 500 FK violation)
+	rec := doReq(f, "PATCH", "/me", f.aliceToken, map[string]any{
+		"coverAssetId": uuid.NewString(),
+	})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for nonexistent coverAssetId, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Pending asset owned by Alice must return 422
+	pendingID := uuid.NewString()
+	_, err := f.pool.Exec(ctx, `
+INSERT INTO public.assets (id, owner_id, kind, storage_bucket, storage_key, mime_type, size_bytes, status)
+VALUES ($1, $2, 'post_image', 'media', $3, 'image/png', 1024, 'pending')`,
+		pendingID, f.aliceID, fmt.Sprintf("u/%s/%s.png", f.aliceID, pendingID))
+	if err != nil {
+		t.Fatalf("failed to insert pending asset: %v", err)
+	}
+	rec = doReq(f, "PATCH", "/me", f.aliceToken, map[string]any{
+		"coverAssetId": pendingID,
+	})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for pending coverAssetId, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Ready asset owned by Bob must return 422 when Alice tries to attach it
+	bobCoverID := uuid.NewString()
+	_, err = f.pool.Exec(ctx, `
+INSERT INTO public.assets (id, owner_id, kind, storage_bucket, storage_key, mime_type, size_bytes, status, completed_at)
+VALUES ($1, $2, 'post_image', 'media', $3, 'image/png', 1024, 'ready', now())`,
+		bobCoverID, f.bobID, fmt.Sprintf("u/%s/%s.png", f.bobID, bobCoverID))
+	if err != nil {
+		t.Fatalf("failed to insert bob cover asset: %v", err)
+	}
+	rec = doReq(f, "PATCH", "/me", f.aliceToken, map[string]any{
+		"coverAssetId": bobCoverID,
+	})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for another user's coverAssetId, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Set coverColor first, then replace with Alice's own ready post_image coverAssetId -> 200 and clears coverColor
+	rec = doReq(f, "PATCH", "/me", f.aliceToken, map[string]any{
+		"coverColor": "#1DA1F2",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 setting coverColor, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	aliceCoverID := uuid.NewString()
+	_, err = f.pool.Exec(ctx, `
+INSERT INTO public.assets (id, owner_id, kind, storage_bucket, storage_key, mime_type, size_bytes, status, completed_at)
+VALUES ($1, $2, 'post_image', 'media', $3, 'image/png', 1024, 'ready', now())`,
+		aliceCoverID, f.aliceID, fmt.Sprintf("u/%s/%s.png", f.aliceID, aliceCoverID))
+	if err != nil {
+		t.Fatalf("failed to insert alice cover asset: %v", err)
+	}
+	rec = doReq(f, "PATCH", "/me", f.aliceToken, map[string]any{
+		"coverAssetId": aliceCoverID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 setting ready coverAssetId, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var meRes map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &meRes)
+	if meRes["coverUrl"] == nil || meRes["coverColor"] != nil {
+		t.Fatalf("expected coverUrl to be set and coverColor cleared, got coverUrl=%v coverColor=%v", meRes["coverUrl"], meRes["coverColor"])
+	}
+
+	// 5. Clear coverAssetId with null -> 200 and coverUrl=nil
+	rec = doReq(f, "PATCH", "/me", f.aliceToken, map[string]any{
+		"coverAssetId": nil,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 clearing coverAssetId, got %d: %s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &meRes)
+	if meRes["coverUrl"] != nil {
+		t.Fatalf("expected coverUrl to be nil after clearing, got %v", meRes["coverUrl"])
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 4. Concurrency tests (Requirements: 50 same-user likes -> 1, 20 diff-user likes -> 20, follow/unfollow matches count)
 // ---------------------------------------------------------------------------
