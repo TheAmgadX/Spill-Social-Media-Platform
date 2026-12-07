@@ -1,29 +1,15 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent, type ReactElement } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError } from '../services/api'
 import {
   COVER_PRESETS,
-  blockUser,
   canEditPost,
-  clearActivity,
-  getActivity,
-  getBlocked,
-  getDeletedPosts,
-  getHiddenPosts,
-  getProfileExtras,
-  hidePost,
-  logActivity,
-  rememberDeletedPost,
-  saveProfileExtras,
-  sendFeedback,
-  unblockUser,
-  unhidePost,
+  getAvatarStyle,
+  saveAvatarStyle,
   type AvatarStyle,
-  type CoverPreset,
-  type ProfileExtras,
 } from '../services/profile-extras'
 import { useAuth } from '../services/useAuth'
-import type { Post, PrivateUser, PublicUser } from '../types'
+import type { BlockedUser, HistoryEntry, Page, Post, PrivateUser, PublicUser } from '../types'
 import { Avatar } from './Avatar'
 import { FireworksLayer } from './FireworksLayer'
 
@@ -40,30 +26,8 @@ function initialsOf(user: Pick<PublicUser, 'displayName' | 'username'>): string 
   return fromName || user.username.slice(0, 2).toUpperCase() || '?'
 }
 
-function resizeImage(file: File, maxSide: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file)
-    const image = new Image()
-    image.onload = () => {
-      const scale = Math.min(1, maxSide / Math.max(image.width, image.height))
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.max(1, Math.round(image.width * scale))
-      canvas.height = Math.max(1, Math.round(image.height * scale))
-      const context = canvas.getContext('2d')
-      URL.revokeObjectURL(url)
-      if (!context) {
-        reject(new Error('Could not read that image.'))
-        return
-      }
-      context.drawImage(image, 0, 0, canvas.width, canvas.height)
-      resolve(canvas.toDataURL('image/jpeg', 0.82))
-    }
-    image.onerror = () => {
-      URL.revokeObjectURL(url)
-      reject(new Error('Could not read that image. Choose a JPEG, PNG or WebP picture.'))
-    }
-    image.src = url
-  })
+function messageOf(caught: unknown, fallback: string): string {
+  return caught instanceof Error ? caught.message : fallback
 }
 
 function Silhouette() {
@@ -75,11 +39,10 @@ function Silhouette() {
   )
 }
 
-function ProfileAvatar({ user, extras, className }: { user: Pick<PublicUser, 'displayName' | 'username' | 'avatarUrl'>; extras: ProfileExtras; className: string }) {
-  const picture = extras.avatarImage ?? (extras.avatarStyle === 'initials' ? user.avatarUrl : null)
-  if (picture) return <div className={className}><img src={picture} alt="" /></div>
-  if (extras.avatarStyle === 'purple-person') return <div className={`${className} is-purple`}><Silhouette /></div>
-  if (extras.avatarStyle === 'olive-person') return <div className={`${className} is-olive`}><Silhouette /></div>
+function ProfileAvatar({ user, avatarStyle, className }: { user: Pick<PublicUser, 'displayName' | 'username' | 'avatarUrl'>; avatarStyle: AvatarStyle; className: string }) {
+  if (user.avatarUrl) return <div className={className}><img src={user.avatarUrl} alt="" /></div>
+  if (avatarStyle === 'purple-person') return <div className={`${className} is-purple`}><Silhouette /></div>
+  if (avatarStyle === 'olive-person') return <div className={`${className} is-olive`}><Silhouette /></div>
   return <div className={className}>{initialsOf(user)}</div>
 }
 
@@ -91,8 +54,9 @@ export function ProfileSwitch({ fallback }: { fallback: ReactElement }) {
   return fallback
 }
 
-function useOwnPosts(userId: string) {
-  const [items, setItems] = useState<Post[]>([])
+/* A list that loads page by page from a cursor-paginated endpoint. */
+function useCursorList<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>) {
+  const [items, setItems] = useState<T[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -102,18 +66,16 @@ function useOwnPosts(userId: string) {
     setLoading(true)
     setError(null)
     try {
-      const page = await api.getUserPosts(userId, next)
-      const hidden = new Set(getHiddenPosts(userId).map((post) => post.id))
-      const fresh = page.data.filter((post) => !hidden.has(post.id))
-      setItems((current) => (next ? [...current, ...fresh] : fresh))
+      const page = await fetchPage(next)
+      setItems((current) => (next ? [...current, ...page.data] : page.data))
       setCursor(page.pagination.nextCursor)
       setHasMore(page.pagination.hasMore)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not load posts.')
+      setError(messageOf(caught, 'Could not load this list.'))
     } finally {
       setLoading(false)
     }
-  }, [userId])
+  }, [fetchPage])
 
   useEffect(() => {
     void load(null)
@@ -122,13 +84,47 @@ function useOwnPosts(userId: string) {
   return { items, setItems, hasMore, loading, error, loadMore: () => load(cursor) }
 }
 
+function ListFooter({ loading, hasMore, error, onMore }: { loading: boolean; hasMore: boolean; error: string | null; onMore: () => void }) {
+  return (
+    <>
+      {error && <p className="status">{error}</p>}
+      {loading && <p className="muted center">Loading…</p>}
+      {hasMore && !loading && <button type="button" className="btn-quiet load-more" onClick={onMore}>Load more</button>}
+    </>
+  )
+}
+
+function useOwnPosts(userId: string) {
+  const fetchPosts = useCallback((cursor: string | null) => api.getUserPosts(userId, cursor), [userId])
+  const list = useCursorList<Post>(fetchPosts)
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    let cancelled = false
+    api.getHiddenPosts(null)
+      .then((page) => {
+        if (!cancelled) setHiddenIds(new Set(page.data.map((post) => post.id)))
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [userId])
+
+  return { ...list, items: list.items.filter((post) => !hiddenIds.has(post.id)) }
+}
+
 function ProfileHub({ user }: { user: PrivateUser }) {
   const [tab, setTab] = useState<HubTab>('posts')
-  const [extras, setExtras] = useState<ProfileExtras>(() => getProfileExtras(user.id))
+  const [avatarStyle, setAvatarStyle] = useState<AvatarStyle>(() => getAvatarStyle(user.id))
   const posts = useOwnPosts(user.id)
 
   const postCount = `${posts.items.length}${posts.hasMore ? '+' : ''}`
-  const coverStyle = extras.coverImage ? { backgroundImage: `url(${extras.coverImage})` } : undefined
+  const coverStyle = user.coverUrl
+    ? { backgroundImage: `url(${user.coverUrl})` }
+    : user.coverColor
+      ? { background: `linear-gradient(135deg, ${user.coverColor}, color-mix(in srgb, ${user.coverColor} 65%, #000))` }
+      : undefined
 
   return (
     <div className="yp">
@@ -141,15 +137,15 @@ function ProfileHub({ user }: { user: PrivateUser }) {
       </header>
 
       <section className="card profile-shell-card">
-        <div className={`profile-cover cover-${extras.coverPreset}`} style={coverStyle}>
+        <div className="profile-cover cover-rose-dusk" style={coverStyle}>
           <span className="cover-label">SPILL / PROFILE</span>
         </div>
         <div className="profile-body-wrap">
-          <ProfileAvatar user={user} extras={extras} className="avatar-profile" />
+          <ProfileAvatar user={user} avatarStyle={avatarStyle} className="avatar-profile" />
           <div className="profile-meta">
             <h2>{user.displayName}</h2>
             <p className="muted">@{user.username}</p>
-            <p className="bio-text">{extras.bio || 'Sharing thoughts on Spill.'}</p>
+            <p className="bio-text">{user.bio || 'Sharing thoughts on Spill.'}</p>
             <div className="stats-row mt-8">
               <button type="button" className={`stat-link-btn ${tab === 'followers' ? 'active' : ''}`} onClick={() => setTab('followers')}>
                 <strong>{user.followerCount}</strong> Followers
@@ -171,10 +167,10 @@ function ProfileHub({ user }: { user: PrivateUser }) {
       </section>
 
       <div className="mt-16">
-        {tab === 'posts' && <PostsPanel user={user} extras={extras} posts={posts} />}
-        {tab === 'edit' && <EditProfilePanel user={user} extras={extras} onSaved={setExtras} />}
-        {tab === 'settings' && <SettingsPanel user={user} onUnhide={(post) => posts.setItems((current) => [post, ...current])} />}
-        {tab === 'history' && <HistoryPanel userId={user.id} />}
+        {tab === 'posts' && <PostsPanel user={user} avatarStyle={avatarStyle} posts={posts} />}
+        {tab === 'edit' && <EditProfilePanel user={user} avatarStyle={avatarStyle} onAvatarStyle={(style) => { saveAvatarStyle(user.id, style); setAvatarStyle(style) }} />}
+        {tab === 'settings' && <SettingsPanel onRestored={(post) => posts.setItems((current) => [post, ...current.filter((item) => item.id !== post.id)])} />}
+        {tab === 'history' && <HistoryPanel />}
         {tab === 'followers' && <FollowList kind="followers" user={user} />}
         {tab === 'following' && <FollowList kind="following" user={user} />}
       </div>
@@ -184,12 +180,11 @@ function ProfileHub({ user }: { user: PrivateUser }) {
 
 /* ---------- Posts ---------- */
 
-function PostsPanel({ user, extras, posts }: { user: PrivateUser; extras: ProfileExtras; posts: ReturnType<typeof useOwnPosts> }) {
+function PostsPanel({ user, avatarStyle, posts }: { user: PrivateUser; avatarStyle: AvatarStyle; posts: ReturnType<typeof useOwnPosts> }) {
   const { items, setItems, hasMore, loading, error, loadMore } = posts
 
   return (
     <div className="stack">
-      {error && <div className="card"><p className="status">{error}</p></div>}
       {!loading && !error && items.length === 0 && (
         <div className="card center"><h3>No posts yet</h3><p className="muted">Posts you share will appear here.</p></div>
       )}
@@ -198,21 +193,20 @@ function PostsPanel({ user, extras, posts }: { user: PrivateUser; extras: Profil
           key={post.id}
           post={post}
           user={user}
-          extras={extras}
+          avatarStyle={avatarStyle}
           onChange={(next) => setItems((current) => current.map((item) => (item.id === next.id ? next : item)))}
           onRemove={(id) => setItems((current) => current.filter((item) => item.id !== id))}
         />
       ))}
-      {loading && <p className="muted center">Loading…</p>}
-      {hasMore && !loading && <button type="button" className="btn-quiet load-more" onClick={() => void loadMore()}>Load more</button>}
+      <ListFooter loading={loading} hasMore={hasMore} error={error} onMore={() => void loadMore()} />
     </div>
   )
 }
 
-function ProfilePostCard({ post, user, extras, onChange, onRemove }: {
+function ProfilePostCard({ post, user, avatarStyle, onChange, onRemove }: {
   post: Post
   user: PrivateUser
-  extras: ProfileExtras
+  avatarStyle: AvatarStyle
   onChange: (post: Post) => void
   onRemove: (postId: string) => void
 }) {
@@ -229,7 +223,7 @@ function ProfilePostCard({ post, user, extras, onChange, onRemove }: {
     try {
       await action()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Something went wrong.')
+      setError(messageOf(caught, 'Something went wrong.'))
     } finally {
       setBusy(false)
     }
@@ -246,26 +240,24 @@ function ProfilePostCard({ post, user, extras, onChange, onRemove }: {
     if (!body) throw new Error('A post cannot be empty.')
     const updated = await api.updatePost(post.id, body)
     onChange({ ...post, ...updated })
-    logActivity(user.id, 'Edited a post')
     setEditing(false)
   })
 
   const remove = () => run(async () => {
     await api.deletePost(post.id)
-    rememberDeletedPost(user.id, post)
     onRemove(post.id)
   })
 
-  function hide() {
-    hidePost(user.id, post)
+  const hide = () => run(async () => {
+    await api.hidePost(post.id)
     onRemove(post.id)
-  }
+  })
 
   return (
     <article className="post-card">
       <div className="post-header">
         <div className="post-author-wrap">
-          <ProfileAvatar user={user} extras={extras} className="avatar-sm" />
+          <ProfileAvatar user={user} avatarStyle={avatarStyle} className="avatar-sm" />
           <div>
             <div className="post-author">{user.displayName}</div>
             <div className="post-handle">@{user.username} · {formatDate(post.createdAt)}</div>
@@ -273,7 +265,7 @@ function ProfilePostCard({ post, user, extras, onChange, onRemove }: {
         </div>
         <div className="post-header-actions">
           {editable && !editing && <button type="button" className="btn-quiet" onClick={() => { setDraft(post.body); setEditing(true) }}>Edit</button>}
-          <button type="button" className="btn-quiet" onClick={hide}>Hide</button>
+          <button type="button" className="btn-quiet" disabled={busy} onClick={() => void hide()}>Hide</button>
           {confirming ? (
             <>
               <button type="button" className="btn-danger-quiet" disabled={busy} onClick={() => void remove()}>Confirm delete</button>
@@ -294,7 +286,13 @@ function ProfilePostCard({ post, user, extras, onChange, onRemove }: {
           </div>
         </div>
       ) : (
-        <p className="post-body">{post.body}</p>
+        post.body && <p className="post-body">{post.body}</p>
+      )}
+
+      {post.repostedFromPostId && (
+        <div className="post-card" style={{ marginTop: 10 }}>
+          {post.repostedFromPost ? <p className="post-body">{post.repostedFromPost.body}</p> : <p className="muted">Original post unavailable</p>}
+        </div>
       )}
       {error && <p className="status">{error}</p>}
 
@@ -314,16 +312,19 @@ function ProfilePostCard({ post, user, extras, onChange, onRemove }: {
 
 /* ---------- Edit profile ---------- */
 
-function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras: ProfileExtras; onSaved: (next: ProfileExtras) => void }) {
+type AvatarAction = 'keep' | 'remove' | 'upload'
+
+function EditProfilePanel({ user, avatarStyle, onAvatarStyle }: { user: PrivateUser; avatarStyle: AvatarStyle; onAvatarStyle: (style: AvatarStyle) => void }) {
   const { updateCurrentUser } = useAuth()
+  const navigate = useNavigate()
   const [displayName, setDisplayName] = useState(user.displayName)
   const [handle, setHandle] = useState(user.username)
-  const [bio, setBio] = useState(extras.bio)
-  const [avatarStyle, setAvatarStyle] = useState<AvatarStyle>(extras.avatarStyle)
-  const [avatarImage, setAvatarImage] = useState<string | null>(extras.avatarImage)
+  const [bio, setBio] = useState(user.bio ?? '')
+  const [avatarAction, setAvatarAction] = useState<AvatarAction>('keep')
   const [avatarFile, setAvatarFile] = useState<File | null>(null)
-  const [coverPreset, setCoverPreset] = useState<CoverPreset>(extras.coverPreset)
-  const [coverImage, setCoverImage] = useState<string | null>(extras.coverImage)
+  const [coverColor, setCoverColor] = useState<string | null>(user.coverUrl ? null : (user.coverColor ?? null))
+  const [coverFile, setCoverFile] = useState<File | null>(null)
+  const [coverCleared, setCoverCleared] = useState(false)
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const [handleMessage, setHandleMessage] = useState<{ text: string; tone: 'available' | 'taken' | '' }>({ text: '', tone: '' })
@@ -357,29 +358,23 @@ function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras
     }
   }, [handle, user.username])
 
-  async function pickAvatar(event: ChangeEvent<HTMLInputElement>) {
+  function pickAvatar(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    try {
-      setAvatarImage(await resizeImage(file, 256))
-      setAvatarFile(file)
-      setStatus('')
-    } catch (caught) {
-      setStatus(caught instanceof Error ? caught.message : 'Could not read that image.')
-    }
+    setAvatarFile(file)
+    setAvatarAction('upload')
+    setStatus(`Photo selected: ${file.name}. Press Save Changes to upload it.`)
   }
 
-  async function pickCover(event: ChangeEvent<HTMLInputElement>) {
+  function pickCover(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    try {
-      setCoverImage(await resizeImage(file, 1100))
-      setStatus('')
-    } catch (caught) {
-      setStatus(caught instanceof Error ? caught.message : 'Could not read that image.')
-    }
+    setCoverFile(file)
+    setCoverColor(null)
+    setCoverCleared(false)
+    setStatus(`Cover selected: ${file.name}. Press Save Changes to upload it.`)
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -389,33 +384,51 @@ function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras
       setStatus('Display name cannot be empty.')
       return
     }
+    const nextHandle = handle.trim().toLowerCase()
+    const nextBio = bio.trim()
+    const payload: Parameters<typeof api.updateMe>[0] = {}
+    if (name !== user.displayName) payload.displayName = name
+    if (nextHandle && nextHandle !== user.username.toLowerCase()) payload.username = nextHandle
+    if (nextBio !== (user.bio ?? '')) payload.bio = nextBio === '' ? null : nextBio
+
     setBusy(true)
     setStatus('')
-    const notes: string[] = []
-    let localAvatar = avatarImage
     try {
-      let avatarAssetId: string | undefined
-      if (avatarFile) {
-        try {
-          const asset = await api.uploadImage(avatarFile, 'avatar')
-          avatarAssetId = asset.id
-          localAvatar = null
-        } catch {
-          notes.push('Photo upload is not available on this setup, so the photo is saved on this device only.')
-        }
+      if (avatarAction === 'upload' && avatarFile) {
+        const asset = await api.uploadImage(avatarFile, 'avatar')
+        payload.avatarAssetId = asset.id
+      } else if (avatarAction === 'remove' && user.avatarUrl) {
+        payload.avatarAssetId = null
       }
-      if (name !== user.displayName || avatarAssetId) {
-        const updated = await api.updateMe({ displayName: name, ...(avatarAssetId ? { avatarAssetId } : {}) })
-        updateCurrentUser(updated)
+
+      // The backend accepts one cover field per request, so only one of these is sent.
+      if (coverFile) {
+        const asset = await api.uploadImage(coverFile, 'post_image')
+        payload.coverAssetId = asset.id
+      } else if (coverCleared) {
+        if (user.coverUrl) payload.coverAssetId = null
+        else if (user.coverColor) payload.coverColor = null
+      } else if (coverColor && coverColor.toLowerCase() !== (user.coverColor ?? '').toLowerCase()) {
+        payload.coverColor = coverColor
       }
-      const next: ProfileExtras = { bio: bio.trim(), coverPreset, coverImage, avatarStyle, avatarImage: localAvatar }
-      if (saveProfileExtras(user.id, next)) onSaved(next)
-      else notes.push('Your pictures are too big to store here. Try smaller ones.')
-      if (handle.trim().toLowerCase() !== user.username.toLowerCase()) notes.push('Changing the username needs backend support, so it was not changed.')
+
+      if (Object.keys(payload).length === 0) {
+        setStatus('Nothing to save.')
+        return
+      }
+      const updated = await api.updateMe(payload)
+      updateCurrentUser(updated)
       setAvatarFile(null)
-      setStatus(['Profile saved.', ...notes].join(' '))
+      setCoverFile(null)
+      setCoverCleared(false)
+      setAvatarAction('keep')
+      setStatus('Profile saved.')
+      if (updated.username.toLowerCase() !== user.username.toLowerCase()) {
+        navigate(`/u/${encodeURIComponent(updated.username)}`, { replace: true })
+      }
     } catch (caught) {
-      setStatus(caught instanceof Error ? caught.message : 'Could not save your profile.')
+      if (caught instanceof ApiError && caught.status === 409) setStatus('That username is already taken.')
+      else setStatus(messageOf(caught, 'Could not save your profile.'))
     } finally {
       setBusy(false)
     }
@@ -426,6 +439,7 @@ function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras
     { id: 'purple-person', label: 'Purple Silhouette', tone: 'is-purple' },
     { id: 'olive-person', label: 'Olive Silhouette', tone: 'is-olive' },
   ]
+  const hasCover = Boolean(coverFile) || (!coverCleared && (Boolean(coverColor) || Boolean(user.coverUrl)))
 
   return (
     <form className="card stack" onSubmit={(event) => void submit(event)}>
@@ -438,8 +452,8 @@ function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras
             <button
               key={choice.id}
               type="button"
-              className={`avatar-choice ${avatarStyle === choice.id && !avatarImage ? 'active' : ''}`}
-              onClick={() => { setAvatarStyle(choice.id); setAvatarImage(null); setAvatarFile(null) }}
+              className={`avatar-choice ${avatarStyle === choice.id && !user.avatarUrl && avatarAction !== 'upload' ? 'active' : ''}`}
+              onClick={() => { onAvatarStyle(choice.id); setAvatarAction(user.avatarUrl ? 'remove' : 'keep'); setAvatarFile(null) }}
             >
               {choice.tone && <span className={`mini-silhouette ${choice.tone}`}><Silhouette /></span>}
               {choice.label}
@@ -447,7 +461,7 @@ function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras
           ))}
           <label className="btn-quiet file-label">
             <span>Upload Photo</span>
-            <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => void pickAvatar(event)} />
+            <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={pickAvatar} />
           </label>
         </div>
       </div>
@@ -459,8 +473,8 @@ function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras
             <button
               key={preset.id}
               type="button"
-              className={`cover-choice ${coverPreset === preset.id && !coverImage ? 'active' : ''}`}
-              onClick={() => { setCoverPreset(preset.id); setCoverImage(null) }}
+              className={`cover-choice ${coverColor === preset.color && !coverFile && !coverCleared ? 'active' : ''}`}
+              onClick={() => { setCoverColor(preset.color); setCoverFile(null); setCoverCleared(false) }}
             >
               <span className={`swatch ${preset.swatch}`} />
               <span>{preset.label}</span>
@@ -468,8 +482,11 @@ function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras
           ))}
           <label className="btn-quiet file-label">
             <span>Upload Cover</span>
-            <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => void pickCover(event)} />
+            <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={pickCover} />
           </label>
+          {hasCover && (
+            <button type="button" className="btn-quiet" onClick={() => { setCoverCleared(true); setCoverFile(null); setCoverColor(null) }}>Remove cover</button>
+          )}
         </div>
       </div>
 
@@ -486,7 +503,7 @@ function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras
 
       <div>
         <label className="field-label" htmlFor="yp-bio">Bio</label>
-        <input id="yp-bio" type="text" maxLength={160} value={bio} onChange={(event) => setBio(event.target.value)} />
+        <input id="yp-bio" type="text" maxLength={250} value={bio} onChange={(event) => setBio(event.target.value)} />
       </div>
 
       <div className="row between">
@@ -499,7 +516,7 @@ function EditProfilePanel({ user, extras, onSaved }: { user: PrivateUser; extras
 
 /* ---------- Settings ---------- */
 
-function SettingsPanel({ user, onUnhide }: { user: PrivateUser; onUnhide: (post: Post) => void }) {
+function SettingsPanel({ onRestored }: { onRestored: (post: Post) => void }) {
   const [section, setSection] = useState<SettingsTab>('deleted')
   const pills: { id: SettingsTab; label: string }[] = [
     { id: 'deleted', label: 'Deleted Posts' },
@@ -520,19 +537,36 @@ function SettingsPanel({ user, onUnhide }: { user: PrivateUser; onUnhide: (post:
         </div>
       </div>
       <div className="mt-16">
-        {section === 'deleted' && <DeletedPosts userId={user.id} />}
-        {section === 'hidden' && <HiddenPosts userId={user.id} onUnhide={onUnhide} />}
-        {section === 'blocked' && <BlockedAccounts userId={user.id} />}
+        {section === 'deleted' && <DeletedPosts onRestored={onRestored} />}
+        {section === 'hidden' && <HiddenPosts onUnhide={onRestored} />}
+        {section === 'blocked' && <BlockedAccounts />}
         {section === 'about' && <AboutUs />}
-        {section === 'contact' && <ContactUs userId={user.id} />}
+        {section === 'contact' && <ContactUs />}
       </div>
     </div>
   )
 }
 
-function DeletedPosts({ userId }: { userId: string }) {
-  const items = getDeletedPosts(userId)
+const fetchDeleted = (cursor: string | null) => api.getDeletedPosts(cursor)
+const fetchHidden = (cursor: string | null) => api.getHiddenPosts(cursor)
+const fetchBlocks = (cursor: string | null) => api.getBlocks(cursor)
+const fetchHistory = (cursor: string | null) => api.getHistory(cursor)
+
+function DeletedPosts({ onRestored }: { onRestored: (post: Post) => void }) {
+  const list = useCursorList<Post>(fetchDeleted)
   const [message, setMessage] = useState('')
+
+  async function restore(post: Post) {
+    try {
+      const restored = await api.restorePost(post.id)
+      list.setItems((current) => current.filter((item) => item.id !== post.id))
+      onRestored({ ...post, ...restored })
+      setMessage('Post restored.')
+    } catch (caught) {
+      setMessage(messageOf(caught, 'Could not restore this post.'))
+    }
+  }
+
   return (
     <div className="card">
       <div className="eyebrow">Settings · Deleted Posts</div>
@@ -540,59 +574,87 @@ function DeletedPosts({ userId }: { userId: string }) {
       <p className="muted">Posts you deleted from your profile. Restore anytime.</p>
       <div className="stack mt-16">
         {message && <p className="status">{message}</p>}
-        {items.length === 0 && <p className="muted">Nothing deleted.</p>}
-        {items.map(({ post, deletedAt }) => (
+        {!list.loading && !list.error && list.items.length === 0 && <p className="muted">Nothing deleted.</p>}
+        {list.items.map((post) => (
           <div key={post.id} className="post-card">
             <p className="post-body">{post.body}</p>
             <div className="row between">
-              <span className="muted">Deleted {formatDate(deletedAt)}</span>
-              <button type="button" className="btn-quiet" onClick={() => setMessage('Restore will work once the backend restore endpoint is connected.')}>Restore</button>
+              <span className="muted">Posted {formatDate(post.createdAt)}</span>
+              <button type="button" className="btn-quiet" onClick={() => void restore(post)}>Restore</button>
             </div>
           </div>
         ))}
+        <ListFooter loading={list.loading} hasMore={list.hasMore} error={list.error} onMore={() => void list.loadMore()} />
       </div>
     </div>
   )
 }
 
-function HiddenPosts({ userId, onUnhide }: { userId: string; onUnhide: (post: Post) => void }) {
-  const [items, setItems] = useState(() => getHiddenPosts(userId))
+function HiddenPosts({ onUnhide }: { onUnhide: (post: Post) => void }) {
+  const list = useCursorList<Post>(fetchHidden)
+  const [message, setMessage] = useState('')
+
+  async function unhide(post: Post) {
+    try {
+      await api.unhidePost(post.id)
+      list.setItems((current) => current.filter((item) => item.id !== post.id))
+      onUnhide(post)
+    } catch (caught) {
+      setMessage(messageOf(caught, 'Could not unhide this post.'))
+    }
+  }
+
   return (
     <div className="card">
       <div className="eyebrow">Settings · Hidden for Me</div>
       <h3 className="mt-8">Hidden From Feed</h3>
       <p className="muted">Posts marked "Not interested" only disappear for you. Unhide anytime.</p>
       <div className="stack mt-16">
-        {items.length === 0 && <p className="muted">Nothing hidden.</p>}
-        {items.map((post) => (
+        {message && <p className="status">{message}</p>}
+        {!list.loading && !list.error && list.items.length === 0 && <p className="muted">Nothing hidden.</p>}
+        {list.items.map((post) => (
           <div key={post.id} className="post-card">
             <p className="post-body">{post.body}</p>
-            <button type="button" className="btn-quiet" onClick={() => { unhidePost(userId, post.id); onUnhide(post); setItems(getHiddenPosts(userId)) }}>Unhide</button>
+            <button type="button" className="btn-quiet" onClick={() => void unhide(post)}>Unhide</button>
           </div>
         ))}
+        <ListFooter loading={list.loading} hasMore={list.hasMore} error={list.error} onMore={() => void list.loadMore()} />
       </div>
     </div>
   )
 }
 
-function BlockedAccounts({ userId }: { userId: string }) {
-  const [items, setItems] = useState(() => getBlocked(userId))
+function BlockedAccounts() {
+  const list = useCursorList<BlockedUser>(fetchBlocks)
+  const [message, setMessage] = useState('')
+
+  async function unblock(person: BlockedUser) {
+    try {
+      await api.unblockUser(person.id)
+      list.setItems((current) => current.filter((item) => item.id !== person.id))
+    } catch (caught) {
+      setMessage(messageOf(caught, 'Could not unblock this account.'))
+    }
+  }
+
   return (
     <div className="card">
       <div className="eyebrow">Settings · Blocked Accounts</div>
       <h3 className="mt-8">Blocked Accounts</h3>
-      <p className="muted">Blocked accounts stay hidden until you unblock them and restore prior follow status.</p>
+      <p className="muted">Blocked accounts stay hidden until you unblock them.</p>
       <div className="stack mt-16">
-        {items.length === 0 && <p className="muted">No blocked accounts.</p>}
-        {items.map((person) => (
+        {message && <p className="status">{message}</p>}
+        {!list.loading && !list.error && list.items.length === 0 && <p className="muted">No blocked accounts.</p>}
+        {list.items.map((person) => (
           <div key={person.id} className="follow-row">
             <div className="follow-person">
               <Avatar user={person} size="small" />
               <div><div className="name">{person.displayName}</div><div className="handle">@{person.username}</div></div>
             </div>
-            <button type="button" className="btn-quiet" onClick={() => { unblockUser(userId, person.id); setItems(getBlocked(userId)) }}>Unblock</button>
+            <button type="button" className="btn-quiet" onClick={() => void unblock(person)}>Unblock</button>
           </div>
         ))}
+        <ListFooter loading={list.loading} hasMore={list.hasMore} error={list.error} onMore={() => void list.loadMore()} />
       </div>
     </div>
   )
@@ -621,17 +683,25 @@ function AboutUs() {
   )
 }
 
-function ContactUs({ userId }: { userId: string }) {
+function ContactUs() {
   const [type, setType] = useState('Feature Idea')
   const [message, setMessage] = useState('')
   const [status, setStatus] = useState('')
+  const [busy, setBusy] = useState(false)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!message.trim()) return
-    await sendFeedback(userId, { type, message: message.trim() })
-    setMessage('')
-    setStatus('Message saved. Thank you!')
+    setBusy(true)
+    try {
+      await api.sendFeedback({ category: type, message: message.trim() })
+      setMessage('')
+      setStatus('Message sent. Thank you!')
+    } catch (caught) {
+      setStatus(messageOf(caught, 'Could not send your message.'))
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -649,10 +719,10 @@ function ContactUs({ userId }: { userId: string }) {
           <option value="Report an Issue">Report an Issue / Complaint</option>
           <option value="General Message">General Message</option>
         </select>
-        <textarea value={message} maxLength={1000} placeholder="Write a message, complaint, or a feature idea you'd love to see..." required onChange={(event) => { setMessage(event.target.value); setStatus('') }} />
+        <textarea value={message} maxLength={2000} placeholder="Write a message, complaint, or a feature idea you'd love to see..." required onChange={(event) => { setMessage(event.target.value); setStatus('') }} />
         <div className="row between">
           <span className="status" role="status">{status}</span>
-          <button type="submit" className="btn-primary">Send Message</button>
+          <button type="submit" className="btn-primary" disabled={busy}>Send Message</button>
         </div>
       </form>
     </div>
@@ -661,8 +731,27 @@ function ContactUs({ userId }: { userId: string }) {
 
 /* ---------- History ---------- */
 
-function HistoryPanel({ userId }: { userId: string }) {
-  const [items, setItems] = useState(() => getActivity(userId))
+function describeHistory(entry: HistoryEntry): string {
+  if (entry.action === 'like') return 'Liked a post'
+  if (entry.action === 'comment') return 'Commented on a post'
+  if (entry.action === 'repost') return 'Reposted a post'
+  return entry.action
+}
+
+function HistoryPanel() {
+  const list = useCursorList<HistoryEntry>(fetchHistory)
+  const [message, setMessage] = useState('')
+
+  async function clear() {
+    try {
+      await api.clearHistory()
+      list.setItems([])
+      setMessage('')
+    } catch (caught) {
+      setMessage(messageOf(caught, 'Could not clear your history.'))
+    }
+  }
+
   return (
     <div className="card">
       <div className="row between">
@@ -670,13 +759,15 @@ function HistoryPanel({ userId }: { userId: string }) {
           <div className="eyebrow">History</div>
           <h3 className="mt-8">Activity Log</h3>
         </div>
-        <button type="button" className="btn-quiet" onClick={() => { clearActivity(userId); setItems([]) }}>Clear Log</button>
+        <button type="button" className="btn-quiet" onClick={() => void clear()}>Clear Log</button>
       </div>
       <div className="stack mt-16">
-        {items.length === 0 && <p className="muted">No activity yet.</p>}
-        {items.map((entry) => (
-          <div key={entry.id} className="history-item"><span>{entry.text}</span><span className="muted">{formatDate(entry.at)}</span></div>
+        {message && <p className="status">{message}</p>}
+        {!list.loading && !list.error && list.items.length === 0 && <p className="muted">No activity yet.</p>}
+        {list.items.map((entry) => (
+          <div key={entry.id} className="history-item"><span>{describeHistory(entry)}</span><span className="muted">{formatDate(entry.createdAt)}</span></div>
         ))}
+        <ListFooter loading={list.loading} hasMore={list.hasMore} error={list.error} onMore={() => void list.loadMore()} />
       </div>
     </div>
   )
@@ -686,45 +777,31 @@ function HistoryPanel({ userId }: { userId: string }) {
 
 function FollowList({ kind, user }: { kind: 'followers' | 'following'; user: PrivateUser }) {
   const { updateCurrentUser } = useAuth()
-  const [people, setPeople] = useState<PublicUser[]>([])
-  const [cursor, setCursor] = useState<string | null>(null)
-  const [hasMore, setHasMore] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const fetchPage = useCallback(
+    (cursor: string | null) => (kind === 'followers' ? api.getFollowers(user.id, cursor) : api.getFollowing(user.id, cursor)),
+    [kind, user.id],
+  )
+  const list = useCursorList<PublicUser>(fetchPage)
+  const [message, setMessage] = useState('')
 
-  const load = useCallback(async (next: string | null) => {
-    setLoading(true)
-    setError('')
+  async function setFollow(person: PublicUser, following: boolean) {
     try {
-      const page = kind === 'followers' ? await api.getFollowers(user.id, next) : await api.getFollowing(user.id, next)
-      setPeople((current) => (next ? [...current, ...page.data] : page.data))
-      setCursor(page.pagination.nextCursor)
-      setHasMore(page.pagination.hasMore)
+      await api.follow(person.id, following)
+      if (kind === 'following' && !following) list.setItems((current) => current.filter((item) => item.id !== person.id))
+      else list.setItems((current) => current.map((item) => (item.id === person.id ? { ...item, is_following: following } : item)))
+      updateCurrentUser({ ...user, followingCount: Math.max(0, user.followingCount + (following ? 1 : -1)) })
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not load this list.')
-    } finally {
-      setLoading(false)
-    }
-  }, [kind, user.id])
-
-  useEffect(() => {
-    void load(null)
-  }, [load])
-
-  async function unfollow(person: PublicUser) {
-    try {
-      await api.follow(person.id, false)
-      setPeople((current) => current.filter((item) => item.id !== person.id))
-      updateCurrentUser({ ...user, followingCount: Math.max(0, user.followingCount - 1) })
-      logActivity(user.id, `Unfollowed @${person.username}`)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not unfollow.')
+      setMessage(messageOf(caught, 'Could not update follow.'))
     }
   }
 
-  function block(person: PublicUser) {
-    blockUser(user.id, person)
-    setPeople((current) => current.filter((item) => item.id !== person.id))
+  async function block(person: PublicUser) {
+    try {
+      await api.blockUser(person.id)
+      list.setItems((current) => current.filter((item) => item.id !== person.id))
+    } catch (caught) {
+      setMessage(messageOf(caught, 'Could not block this account.'))
+    }
   }
 
   return (
@@ -732,22 +809,24 @@ function FollowList({ kind, user }: { kind: 'followers' | 'following'; user: Pri
       <div className="eyebrow">{kind === 'followers' ? 'Followers' : 'Following'}</div>
       <p className="muted">{kind === 'followers' ? 'People who follow your profile.' : 'Accounts you currently follow.'}</p>
       <div className="stack mt-16">
-        {error && <p className="status">{error}</p>}
-        {!loading && !error && people.length === 0 && <p className="muted">{kind === 'followers' ? 'No followers yet.' : 'You are not following anyone yet.'}</p>}
-        {people.map((person) => (
-          <div key={person.id} className="follow-row">
-            <Link to={`/u/${encodeURIComponent(person.username)}`} className="follow-person">
-              <Avatar user={person} size="small" />
-              <div><div className="name">{person.displayName}</div><div className="handle">@{person.username}</div></div>
-            </Link>
-            <div className="follow-actions">
-              {kind === 'following' && <button type="button" className="btn-quiet" onClick={() => void unfollow(person)}>Unfollow</button>}
-              <button type="button" className="btn-danger-quiet" onClick={() => block(person)}>Block</button>
+        {message && <p className="status">{message}</p>}
+        {!list.loading && !list.error && list.items.length === 0 && <p className="muted">{kind === 'followers' ? 'No followers yet.' : 'You are not following anyone yet.'}</p>}
+        {list.items.map((person) => {
+          const following = kind === 'following' || Boolean(person.is_following)
+          return (
+            <div key={person.id} className="follow-row">
+              <Link to={`/u/${encodeURIComponent(person.username)}`} className="follow-person">
+                <Avatar user={person} size="small" />
+                <div><div className="name">{person.displayName}</div><div className="handle">@{person.username}{person.is_followed_by ? ' · follows you' : ''}</div></div>
+              </Link>
+              <div className="follow-actions">
+                <button type="button" className="btn-quiet" onClick={() => void setFollow(person, !following)}>{following ? 'Unfollow' : 'Follow back'}</button>
+                <button type="button" className="btn-danger-quiet" onClick={() => void block(person)}>Block</button>
+              </div>
             </div>
-          </div>
-        ))}
-        {loading && <p className="muted center">Loading…</p>}
-        {hasMore && !loading && <button type="button" className="btn-quiet load-more" onClick={() => void load(cursor)}>Load more</button>}
+          )
+        })}
+        <ListFooter loading={list.loading} hasMore={list.hasMore} error={list.error} onMore={() => void list.loadMore()} />
       </div>
     </div>
   )
