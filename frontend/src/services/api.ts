@@ -1,6 +1,9 @@
 import type {
   Asset,
   AuthTokens,
+  BlockedUser,
+  FeedbackReceipt,
+  HistoryEntry,
   Comment,
   Page,
   Post,
@@ -182,7 +185,14 @@ export const api = {
     return request(`/users/${encodeURIComponent(username)}`)
   },
 
-  updateMe(input: { displayName?: string; avatarAssetId?: string | null }): Promise<PrivateUser> {
+  updateMe(input: {
+    displayName?: string
+    username?: string
+    bio?: string | null
+    coverColor?: string | null
+    coverAssetId?: string | null
+    avatarAssetId?: string | null
+  }): Promise<PrivateUser> {
     return request('/me', { method: 'PATCH', body: JSON.stringify(input) })
   },
 
@@ -270,7 +280,55 @@ export const api = {
       .then(normalizePage)
   },
 
-  async uploadImage(file: File, kind: 'post_image' | 'avatar' = 'post_image'): Promise<Asset> {
+  getDeletedPosts(cursor?: string | null): Promise<Page<Post>> {
+    return request<Page<Post> | null>(`/me/deleted-posts${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
+  },
+
+  restorePost(postId: string): Promise<Post> {
+    return request(`/posts/${encodeURIComponent(postId)}/restore`, { method: 'POST', body: JSON.stringify({}) })
+  },
+
+  hidePost(postId: string): Promise<void> {
+    return request(`/posts/${encodeURIComponent(postId)}/hide`, { method: 'POST', body: JSON.stringify({}) })
+  },
+
+  unhidePost(postId: string): Promise<void> {
+    return request(`/posts/${encodeURIComponent(postId)}/hide`, { method: 'DELETE' })
+  },
+
+  getHiddenPosts(cursor?: string | null): Promise<Page<Post>> {
+    return request<Page<Post> | null>(`/me/hidden-posts${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
+  },
+
+  blockUser(userId: string): Promise<{ blocked: boolean }> {
+    return request(`/users/${encodeURIComponent(userId)}/block`, { method: 'PUT' })
+  },
+
+  unblockUser(userId: string): Promise<{ blocked: boolean }> {
+    return request(`/users/${encodeURIComponent(userId)}/block`, { method: 'DELETE' })
+  },
+
+  getBlocks(cursor?: string | null): Promise<Page<BlockedUser>> {
+    return request<Page<BlockedUser> | null>(`/me/blocks${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
+  },
+
+  getHistory(cursor?: string | null): Promise<Page<HistoryEntry>> {
+    return request<Page<HistoryEntry> | null>(`/me/history${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
+  },
+
+  clearHistory(): Promise<void> {
+    return request('/me/history', { method: 'DELETE' })
+  },
+
+  sendFeedback(input: { category: string; message: string }): Promise<FeedbackReceipt> {
+    return request('/feedback', { method: 'POST', body: JSON.stringify(input) })
+  },
+  
+   async uploadImage(file: File, kind: 'post_image' | 'avatar' = 'post_image'): Promise<Asset> {
     if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
       throw new Error('Choose a JPEG, PNG, or WebP image.')
     }
