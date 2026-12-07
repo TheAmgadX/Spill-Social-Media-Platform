@@ -842,7 +842,7 @@ components:
         presignedPutUrl:
           type: string
           format: uri
-          description: Signed Supabase Storage PUT upload URL. Must be uploaded within 1 hour before cleanup purge.
+          description: Signed PUT upload URL (Supabase Storage when `STORAGE_PROVIDER=supabase`, or `/storage/upload/{bucket}/{key}` when `STORAGE_PROVIDER=local`). Must be uploaded within 1 hour before cleanup purge.
 
     AssetResponse:
       type: object

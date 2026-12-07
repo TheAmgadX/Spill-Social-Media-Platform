@@ -199,6 +199,9 @@ RETURNING id, username, email, display_name, bio, cover_color, cover_asset_id, b
 			if pgErr.Code == "23505" {
 				return nil, ErrUsernameTaken
 			}
+			if pgErr.Code == "23503" {
+				return nil, fmt.Errorf("foreign key validation error: %s", pgErr.Message)
+			}
 			if pgErr.Code == "23514" {
 				return nil, fmt.Errorf("constraint validation error: %s", pgErr.Message)
 			}

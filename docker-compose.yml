@@ -12,6 +12,10 @@ services:
       - ./scripts/docker-init-role.sql:/docker-entrypoint-initdb.d/00_init_role.sql:ro
       - ./migrations/000001_init.up.sql:/docker-entrypoint-initdb.d/01_init.up.sql:ro
       - ./migrations/000002_user_soft_delete.up.sql:/docker-entrypoint-initdb.d/02_user_soft_delete.up.sql:ro
+      - ./migrations/000003_profile_extras.up.sql:/docker-entrypoint-initdb.d/03_profile_extras.up.sql:ro
+      - ./migrations/000004_hidden_posts.up.sql:/docker-entrypoint-initdb.d/04_hidden_posts.up.sql:ro
+      - ./migrations/000005_user_blocks_feedback_history_and_reposts.up.sql:/docker-entrypoint-initdb.d/05_user_blocks_feedback_history_and_reposts.up.sql:ro
+      - ./migrations/000006_cover_asset_guard.up.sql:/docker-entrypoint-initdb.d/06_cover_asset_guard.up.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d spill"]
       interval: 5s
