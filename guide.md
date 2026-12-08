@@ -79,12 +79,55 @@ This runs the migration round‑trip (DOWN → UP), security checks, seeds bench
 
 ### Docker Compose Stack
 
-Run the full local stack (PostgreSQL 16, Mailpit, Go API, and Prometheus):
+From the repository root, start the complete local application:
 
-```bash
-docker compose up -d --build
+```powershell
+docker compose up --build
+```
+
+Compose starts PostgreSQL 16, Mailpit, the Go API, Prometheus, and the React/Vite frontend. The API waits for PostgreSQL's health check; the frontend starts independently and does not wait for API health.
+
+- Frontend: <http://localhost:5173>
+- API: <http://localhost:8080>
+- Prometheus: <http://localhost:9090>
+- Mailpit: <http://localhost:8025>
+
+The browser uses the frontend's default API base `/api/v1`. Vite proxies those same-origin requests to `http://api:8080` inside the Compose network, removes the `/api/v1` prefix for the API, and rewrites the refresh-cookie path. The browser should not use the Docker-only hostname `api`; the API is also published to the host at `http://localhost:8080`.
+
+The frontend source directory is bind-mounted for hot reload. Its `node_modules` directory uses a separate named volume, and the container runs `npm ci` from `frontend/package-lock.json` before starting Vite. File watching uses polling in Compose for reliable updates with Docker Desktop bind mounts.
+
+Check service status:
+
+```powershell
 docker compose ps
 ```
+
+View all service logs, or follow only frontend and API logs from another terminal:
+
+```powershell
+docker compose logs -f
+docker compose logs -f frontend api
+```
+
+Stop and remove the containers and Compose network with:
+
+```powershell
+docker compose down
+```
+
+The PostgreSQL data volume is retained by this command.
+
+#### Run the frontend outside Docker
+
+The frontend can also run directly on the host. The API must be reachable at `http://localhost:8080` for API-backed features:
+
+```powershell
+Set-Location frontend
+npm install
+npm run dev
+```
+
+Vite's local proxy target defaults to `http://localhost:8080` as configured in [`frontend/.env.example`](frontend/.env.example). In Compose, `VITE_API_PROXY_TARGET` is set to the API service address for container-to-container traffic; browser requests remain same-origin at `http://localhost:5173`.
 
 ---
 

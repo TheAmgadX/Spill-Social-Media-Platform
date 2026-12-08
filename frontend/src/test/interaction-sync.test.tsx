@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
-import { PostCard } from '../components/PostCard'
+import { PostCard, PostContent } from '../components/PostCard'
 import { api, setAccessToken } from '../services/api'
 import { AuthContext, type AuthContextValue } from '../services/auth-context'
 import { MemoryRouter } from 'react-router-dom'
@@ -81,17 +81,17 @@ describe('follow and share synchronization', () => {
     const followButton = await screen.findByRole('button', { name: 'Follow' })
     fireEvent.click(followButton)
 
-    await screen.findByRole('button', { name: 'Following' })
+    await screen.findByRole('button', { name: 'Unfollow profile' })
     expect(follow).toHaveBeenCalledTimes(1)
     expect(follow).toHaveBeenLastCalledWith(targetUser.id, true)
-    expect(screen.getByRole('button', { name: '4 followers' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'View followers' })).toHaveTextContent('4')
     expect(screen.getByText('2', { selector: 'strong' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Following' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unfollow profile' }))
 
     await screen.findByRole('button', { name: 'Follow' })
     expect(follow).toHaveBeenLastCalledWith(targetUser.id, false)
-    expect(screen.getByRole('button', { name: '3 followers' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'View followers' })).toHaveTextContent('3')
     expect(screen.getByText('1', { selector: 'strong' })).toBeInTheDocument()
   })
 
@@ -110,7 +110,7 @@ describe('follow and share synchronization', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Network unavailable')
     expect(screen.getByRole('button', { name: 'Follow' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '3 followers' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'View followers' })).toHaveTextContent('3')
     expect(screen.getByText('1', { selector: 'strong' })).toBeInTheDocument()
   })
 
@@ -168,5 +168,15 @@ describe('follow and share synchronization', () => {
     expect(getPost).not.toHaveBeenCalled()
     expect(onChange).not.toHaveBeenCalled()
     expect(screen.getByText('0 shares')).toBeInTheDocument()
+  })
+})
+
+describe('shared post content', () => {
+  it('renders empty or missing attachments without throwing or leaving empty media markup', () => {
+    const { container, rerender } = render(<PostContent post={{ body: '', assets: [] }} />)
+
+    expect(container.querySelector('.post-body, .post-images')).not.toBeInTheDocument()
+    rerender(<PostContent post={{ body: '', assets: undefined }} />)
+    expect(container.querySelector('.post-body, .post-images')).not.toBeInTheDocument()
   })
 })

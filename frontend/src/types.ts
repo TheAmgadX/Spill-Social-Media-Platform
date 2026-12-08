@@ -97,7 +97,6 @@ export interface SearchResultPage {
   pagination: Pagination
 }
 
-
 export interface BlockedUser {
   id: string
   username: string
@@ -113,13 +112,5 @@ export interface HistoryEntry {
   entityType: string
   entityId: string
   metadata?: Record<string, unknown>
-  createdAt: string
-}
-
-export interface FeedbackReceipt {
-  id: string
-  userId?: string
-  category: string
-  message: string
   createdAt: string
 }

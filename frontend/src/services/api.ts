@@ -2,7 +2,6 @@ import type {
   Asset,
   AuthTokens,
   BlockedUser,
-  FeedbackReceipt,
   HistoryEntry,
   Comment,
   Page,
@@ -187,10 +186,6 @@ export const api = {
 
   updateMe(input: {
     displayName?: string
-    username?: string
-    bio?: string | null
-    coverColor?: string | null
-    coverAssetId?: string | null
     avatarAssetId?: string | null
   }): Promise<PrivateUser> {
     return request('/me', { method: 'PATCH', body: JSON.stringify(input) })
@@ -324,11 +319,7 @@ export const api = {
     return request('/me/history', { method: 'DELETE' })
   },
 
-  sendFeedback(input: { category: string; message: string }): Promise<FeedbackReceipt> {
-    return request('/feedback', { method: 'POST', body: JSON.stringify(input) })
-  },
-  
-   async uploadImage(file: File, kind: 'post_image' | 'avatar' = 'post_image'): Promise<Asset> {
+  async uploadImage(file: File, kind: 'post_image' | 'avatar' = 'post_image'): Promise<Asset> {
     if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
       throw new Error('Choose a JPEG, PNG, or WebP image.')
     }

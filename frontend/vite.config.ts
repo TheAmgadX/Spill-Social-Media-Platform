@@ -6,6 +6,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     server: {
+      ...(env.VITE_USE_POLLING === 'true' ? { watch: { usePolling: true } } : {}),
       proxy: {
         '/api/v1': {
           target: env.VITE_API_PROXY_TARGET || 'http://localhost:8080',
