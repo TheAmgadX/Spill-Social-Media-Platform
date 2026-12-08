@@ -393,27 +393,41 @@ function EditProfilePanel({ user, avatarStyle, onAvatarStyle }: { user: PrivateU
 
     setBusy(true)
     setStatus('')
+    const notes: string[] = []
     try {
       if (avatarAction === 'upload' && avatarFile) {
-        const asset = await api.uploadImage(avatarFile, 'avatar')
-        payload.avatarAssetId = asset.id
+        try {
+          const asset = await api.uploadImage(avatarFile, 'avatar')
+          payload.avatarAssetId = asset.id
+        } catch (caught) {
+          notes.push(`Photo not uploaded: ${messageOf(caught, 'upload failed.')}`)
+        }
       } else if (avatarAction === 'remove' && user.avatarUrl) {
         payload.avatarAssetId = null
       }
 
       // The backend accepts one cover field per request, so only one of these is sent.
+      let coverHandled = false
       if (coverFile) {
-        const asset = await api.uploadImage(coverFile, 'post_image')
-        payload.coverAssetId = asset.id
-      } else if (coverCleared) {
-        if (user.coverUrl) payload.coverAssetId = null
-        else if (user.coverColor) payload.coverColor = null
-      } else if (coverColor && coverColor.toLowerCase() !== (user.coverColor ?? '').toLowerCase()) {
-        payload.coverColor = coverColor
+        coverHandled = true
+        try {
+          const asset = await api.uploadImage(coverFile, 'post_image')
+          payload.coverAssetId = asset.id
+        } catch (caught) {
+          notes.push(`Cover not uploaded: ${messageOf(caught, 'upload failed.')}`)
+        }
+      }
+      if (!coverHandled) {
+        if (coverCleared) {
+          if (user.coverUrl) payload.coverAssetId = null
+          else if (user.coverColor) payload.coverColor = null
+        } else if (coverColor && coverColor.toLowerCase() !== (user.coverColor ?? '').toLowerCase()) {
+          payload.coverColor = coverColor
+        }
       }
 
       if (Object.keys(payload).length === 0) {
-        setStatus('Nothing to save.')
+        setStatus(notes.length > 0 ? `Nothing was saved. ${notes.join(' ')}` : 'Nothing to save.')
         return
       }
       const updated = await api.updateMe(payload)
@@ -422,7 +436,7 @@ function EditProfilePanel({ user, avatarStyle, onAvatarStyle }: { user: PrivateU
       setCoverFile(null)
       setCoverCleared(false)
       setAvatarAction('keep')
-      setStatus('Profile saved.')
+      setStatus(['Profile saved.', ...notes].join(' '))
       if (updated.username.toLowerCase() !== user.username.toLowerCase()) {
         navigate(`/u/${encodeURIComponent(updated.username)}`, { replace: true })
       }
