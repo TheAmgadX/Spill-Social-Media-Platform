@@ -17,6 +17,11 @@ export interface PublicUser {
   role: 'user' | 'admin' | string
   followerCount: number
   followingCount: number
+  bio?: string | null
+  coverColor?: string | null
+  coverUrl?: string | null
+  is_following?: boolean
+  is_followed_by?: boolean
   createdAt: string
 }
 
@@ -43,6 +48,8 @@ export interface Post {
   commentCount: number
   shareCount: number
   liked: boolean | null
+  repostedFromPostId?: string | null
+  repostedFromPost?: { id: string; authorId: string; body: string; createdAt: string } | null
   createdAt: string
 }
 
@@ -88,4 +95,31 @@ export interface ProblemDetail {
 export interface SearchResultPage {
   data: PublicUser[] | Post[] | Comment[]
   pagination: Pagination
+}
+
+
+export interface BlockedUser {
+  id: string
+  username: string
+  displayName: string
+  bio: string | null
+  avatarUrl: string | null
+  blockedAt: string
+}
+
+export interface HistoryEntry {
+  id: string
+  action: 'like' | 'comment' | 'repost' | string
+  entityType: string
+  entityId: string
+  metadata?: Record<string, unknown>
+  createdAt: string
+}
+
+export interface FeedbackReceipt {
+  id: string
+  userId?: string
+  category: string
+  message: string
+  createdAt: string
 }
