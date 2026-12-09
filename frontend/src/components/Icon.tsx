@@ -15,6 +15,12 @@ export type IconName =
   | 'send'
   | 'logout'
   | 'users'
+  | 'compass'
+  | 'settings'
+  | 'chevron-down'
+  | 'info'
+  | 'mail'
+  | 'more-horizontal'
 
 export function Icon({
   name,
@@ -49,6 +55,12 @@ export function Icon({
     send: <><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></>,
     logout: <><path d="M10 17l5-5-5-5M15 12H3" /><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7" /></>,
     users: <><circle cx="9" cy="8" r="3" /><path d="M3 20c.5-3 2.5-4.5 6-4.5s5.5 1.5 6 4.5M16 5.5a3 3 0 0 1 0 5.8M18 15.5c1.8.6 2.8 2.1 3 4.5" /></>,
+    compass: <><circle cx="12" cy="12" r="9" /><path d="m15.5 8.5-2.2 4.8-4.8 2.2 2.2-4.8 4.8-2.2Z" /></>,
+    settings: <><circle cx="12" cy="12" r="3" /><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" /></>,
+    'chevron-down': <path d="m6 9 6 6 6-6" />,
+    info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></>,
+    mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
+    'more-horizontal': <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
   }
 
   return <svg {...common}>{paths[name]}</svg>

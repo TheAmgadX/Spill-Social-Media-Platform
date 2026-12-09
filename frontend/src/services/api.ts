@@ -2,7 +2,8 @@ import type {
   Asset,
   AuthTokens,
   BlockedUser,
-  FeedbackReceipt,
+  FeedbackInput,
+  FeedbackResponse,
   HistoryEntry,
   Comment,
   Page,
@@ -12,6 +13,7 @@ import type {
   PublicUser,
   SearchResultPage,
   Share,
+  UpdateMeInput,
   VerifyResponse,
 } from '../types'
 
@@ -143,6 +145,16 @@ function queryString(params: Record<string, string | number | undefined>): strin
   return serialized ? `?${serialized}` : ''
 }
 
+function uploadUrlForBrowser(presignedPutUrl: string): string {
+  if (!import.meta.env.DEV) return presignedPutUrl
+
+  const url = new URL(presignedPutUrl, window.location.origin)
+  if (url.pathname.startsWith('/storage/upload/')) {
+    return `${url.pathname}${url.search}`
+  }
+  return presignedPutUrl
+}
+
 export const api = {
   requestCode(email: string): Promise<{ message?: string }> {
     return request('/auth/request-code', {
@@ -185,15 +197,12 @@ export const api = {
     return request(`/users/${encodeURIComponent(username)}`)
   },
 
-  updateMe(input: {
-    displayName?: string
-    username?: string
-    bio?: string | null
-    coverColor?: string | null
-    coverAssetId?: string | null
-    avatarAssetId?: string | null
-  }): Promise<PrivateUser> {
+  updateMe(input: UpdateMeInput): Promise<PrivateUser> {
     return request('/me', { method: 'PATCH', body: JSON.stringify(input) })
+  },
+
+  submitFeedback(input: FeedbackInput): Promise<FeedbackResponse> {
+    return request('/feedback', { method: 'POST', body: JSON.stringify(input) })
   },
 
   getFeed(cursor?: string | null): Promise<Page<Post>> {
@@ -324,11 +333,7 @@ export const api = {
     return request('/me/history', { method: 'DELETE' })
   },
 
-  sendFeedback(input: { category: string; message: string }): Promise<FeedbackReceipt> {
-    return request('/feedback', { method: 'POST', body: JSON.stringify(input) })
-  },
-  
-   async uploadImage(file: File, kind: 'post_image' | 'avatar' = 'post_image'): Promise<Asset> {
+  async uploadImage(file: File, kind: 'post_image' | 'avatar' = 'post_image'): Promise<Asset> {
     if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
       throw new Error('Choose a JPEG, PNG, or WebP image.')
     }
@@ -343,7 +348,7 @@ export const api = {
 
     let uploadResponse: Response
     try {
-      uploadResponse = await fetch(created.presignedPutUrl, {
+      uploadResponse = await fetch(uploadUrlForBrowser(created.presignedPutUrl), {
         method: 'PUT',
         headers: { 'Content-Type': file.type },
         body: file,
