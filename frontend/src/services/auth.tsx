@@ -64,8 +64,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user])
 
   const dismissNotice = useCallback(() => setNotice(null), [])
-  const updateCurrentUser = useCallback((nextUser: PrivateUser) => {
-    setUser(nextUser)
+  const updateCurrentUser = useCallback((nextUser: PrivateUser | ((current: PrivateUser | null) => PrivateUser | null)) => {
+    setUser((current) => typeof nextUser === 'function' ? nextUser(current) : nextUser)
   }, [])
   const value = useMemo(
     () => ({ user, loading, notice, establishSession, updateCurrentUser, signOut, dismissNotice }),

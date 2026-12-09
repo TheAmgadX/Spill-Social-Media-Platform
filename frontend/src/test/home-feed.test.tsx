@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { api } from '../services/api'
-import type { Page, Post, PrivateUser, PublicUser } from '../types'
+import type { Asset, Page, Post, PrivateUser, PublicUser } from '../types'
 
 const currentUser: PrivateUser = {
   id: 'viewer-id',
@@ -138,6 +138,23 @@ describe('unified Home feed', () => {
     expect(getUserPosts).toHaveBeenCalledWith(currentUser.id, null)
   })
 
+  it('removes a hidden post from the feed immediately', async () => {
+    const followedPost = makePost('followed-post', followedUser, 'Followed post', '2026-04-03T00:00:00Z')
+    vi.spyOn(api, 'getFeed').mockResolvedValue(page([followedPost]))
+    vi.spyOn(api, 'getUserPosts').mockResolvedValue(page([]))
+    const hidePost = vi.spyOn(api, 'hidePost').mockResolvedValue()
+
+    renderHome()
+
+    await screen.findByText('Followed post')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+
+    await waitFor(() => {
+      expect(hidePost).toHaveBeenCalledWith(followedPost.id)
+      expect(screen.queryByText('Followed post')).not.toBeInTheDocument()
+    })
+  })
+
   it('loads independent cursors from both endpoints and merges later pages without duplicates', async () => {
     const followingFirst = makePost('f-1', followedUser, 'Following first', '2026-05-05T00:00:00Z')
     const followingSecond = makePost('f-2', followedUser, 'Following second', '2026-05-03T00:00:00Z')
@@ -219,7 +236,7 @@ describe('unified Home feed', () => {
     const olderPost = makePost('older-post', followedUser, 'Initial page post', '2026-07-01T00:00:00Z')
     vi.spyOn(api, 'getFeed').mockReturnValue(followingRequest.promise)
     vi.spyOn(api, 'getUserPosts').mockReturnValue(ownRequest.promise)
-    vi.spyOn(api, 'createPost').mockResolvedValue(createdPost)
+    const createPost = vi.spyOn(api, 'createPost').mockResolvedValue(createdPost)
 
     renderHome()
     fireEvent.change(await screen.findByRole('textbox', { name: 'Post text' }), {
@@ -228,6 +245,7 @@ describe('unified Home feed', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Post' }))
 
     await screen.findByText('Created while loading')
+    expect(createPost).toHaveBeenCalledWith({ body: 'Created while loading' })
     await act(async () => {
       followingRequest.resolve(page([olderPost]))
       ownRequest.resolve(page([]))
@@ -235,5 +253,56 @@ describe('unified Home feed', () => {
     })
 
     expect(postBodies()).toEqual(['Created while loading', 'Initial page post'])
+  })
+
+  it('publishes an image-only post with its uploaded asset ID', async () => {
+    const imageAsset: Asset = {
+      id: 'image-asset-id',
+      url: 'https://example.test/image.webp',
+      mimeType: 'image/webp',
+      sizeBytes: 1200,
+      status: 'ready',
+    }
+    const imagePost = { ...makePost('image-post', currentUser, '', '2026-07-03T00:00:00Z'), assets: [imageAsset] }
+    vi.spyOn(api, 'getFeed').mockResolvedValue(page([]))
+    vi.spyOn(api, 'getUserPosts').mockResolvedValue(page([]))
+    const uploadImage = vi.spyOn(api, 'uploadImage').mockResolvedValue(imageAsset)
+    const createPost = vi.spyOn(api, 'createPost').mockResolvedValue(imagePost)
+    const NativeURL = URL
+    class TestURL extends NativeURL {
+      static createObjectURL = vi.fn(() => 'blob:test-image')
+      static revokeObjectURL = vi.fn()
+    }
+    vi.stubGlobal('URL', TestURL)
+
+    renderHome()
+
+    await screen.findByRole('button', { name: 'Post' })
+    const file = new File(['image'], 'photo.webp', { type: 'image/webp' })
+    fireEvent.change(screen.getByLabelText('Add image'), { target: { files: [file] } })
+
+    const postButton = screen.getByRole('button', { name: 'Post' })
+    expect(postButton).toBeEnabled()
+    fireEvent.click(postButton)
+
+    expect(await screen.findByAltText('Attached to post')).toBeInTheDocument()
+    expect(uploadImage).toHaveBeenCalledWith(file)
+    expect(createPost).toHaveBeenCalledWith({ body: '', assetIds: [imageAsset.id] })
+  })
+
+  it('rejects a post with neither text nor images in both the UI and submit handler', async () => {
+    vi.spyOn(api, 'getFeed').mockResolvedValue(page([]))
+    vi.spyOn(api, 'getUserPosts').mockResolvedValue(page([]))
+    const uploadImage = vi.spyOn(api, 'uploadImage')
+    const createPost = vi.spyOn(api, 'createPost')
+
+    const { container } = renderHome()
+
+    expect(await screen.findByRole('button', { name: 'Post' })).toBeDisabled()
+    fireEvent.submit(container.querySelector('.composer-card')!)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Write something or add at least one image.')
+    expect(uploadImage).not.toHaveBeenCalled()
+    expect(createPost).not.toHaveBeenCalled()
   })
 })

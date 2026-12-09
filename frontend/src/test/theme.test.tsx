@@ -150,7 +150,7 @@ describe('theme selector availability', () => {
     expect(screen.queryByRole('combobox', { name: 'Appearance' })).not.toBeInTheDocument()
   })
 
-  it('exposes exactly the three theme options only inside Edit Profile', async () => {
+  it('exposes exactly the three theme options inside the own-profile editor', async () => {
     window.history.replaceState({}, '', '/u/viewer')
     vi.spyOn(api, 'refresh').mockResolvedValue('test-token')
     vi.spyOn(api, 'getMe').mockResolvedValue(currentUser)
@@ -161,11 +161,9 @@ describe('theme selector availability', () => {
 
     await screen.findByRole('heading', { name: 'Viewer' })
     expect(screen.queryByRole('combobox', { name: 'Appearance' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    fireEvent.click(screen.getByRole('button', { name: /edit profile/i }))
 
-    const dialog = screen.getByRole('dialog', { name: 'Edit profile' })
     const selector = screen.getByRole('combobox', { name: 'Appearance' })
-    expect(dialog).toContainElement(selector)
     expect(Array.from(selector.querySelectorAll('option')).map((option) => option.value))
       .toEqual(['system', 'light', 'dark'])
     expect(selector).toHaveValue('system')

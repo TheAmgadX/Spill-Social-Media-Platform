@@ -24,14 +24,19 @@ export function PostCard({
   post: initialPost,
   onChange,
   onDeleted,
+  onHidden,
+  editAllowed = true,
 }: {
   post: Post
   onChange: (post: Post) => void
   onDeleted?: (postId: string) => void
+  onHidden?: (postId: string) => void
+  editAllowed?: boolean
 }) {
   const { user } = useAuth()
   const post = initialPost
   const [busy, setBusy] = useState(false)
+  const [hiding, setHiding] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
   const [quote, setQuote] = useState('')
@@ -39,6 +44,7 @@ export function PostCard({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [editBody, setEditBody] = useState(post.body)
   const shareInFlight = useRef(false)
+  const hideInFlight = useRef(false)
   const canManage = user?.id === post.authorId || user?.role === 'admin'
 
   function update(next: Post) {
@@ -52,11 +58,13 @@ export function PostCard({
     try {
       const wasLiked = Boolean(post.liked)
       const result = await api.likePost(post.id, !wasLiked)
-      update({
+      const nextPost = {
         ...post,
         liked: result.liked,
         likeCount: Math.max(0, post.likeCount + (result.liked === wasLiked ? 0 : result.liked ? 1 : -1)),
-      })
+      }
+      update(nextPost)
+      publishPostChange({ type: 'updated', post: nextPost })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not update the like.')
     } finally {
@@ -75,6 +83,9 @@ export function PostCard({
       shareSucceeded = true
       setQuote('')
       setShareOpen(false)
+      const sharedPost = { ...post, shareCount: post.shareCount + 1 }
+      update(sharedPost)
+      publishPostChange({ type: 'updated', post: sharedPost })
       const refreshedPost = await api.getPost(share.postId)
       update(refreshedPost)
       publishPostChange({ type: 'updated', post: refreshedPost })
@@ -124,6 +135,24 @@ export function PostCard({
     }
   }
 
+  async function hidePost() {
+    if (busy || hideInFlight.current) return
+    hideInFlight.current = true
+    setBusy(true)
+    setHiding(true)
+    setError(null)
+    try {
+      await api.hidePost(post.id)
+      onHidden?.(post.id)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not hide this post.')
+    } finally {
+      hideInFlight.current = false
+      setHiding(false)
+      setBusy(false)
+    }
+  }
+
   const author = post.author
   const authorSummary = (
     <>
@@ -147,24 +176,29 @@ export function PostCard({
           {author?.role === 'admin' && <span className="role-pill">Admin</span>}
           {canManage && (
             <>
-              <button type="button" className="text-button post-manage-button" onClick={() => {
+              {editAllowed && <button type="button" className="text-button post-manage-button" onClick={() => {
                 setEditBody(post.body)
                 setEditOpen(true)
-              }}>Edit</button>
+              }}>Edit</button>}
               <button type="button" className="text-button post-manage-button post-delete-button" onClick={() => setDeleteOpen(true)}>Delete</button>
             </>
+          )}
+          {user && onHidden && (
+            <button type="button" className="text-button post-manage-button" onClick={() => void hidePost()} disabled={busy}>
+              {hiding ? 'Hiding…' : 'Hide'}
+            </button>
           )}
         </span>
       </header>
 
-      <p className="post-body">{post.body}</p>
-      {!!post.assets?.length && (
-        <div className={`post-images ${post.assets.length > 1 ? 'post-images--grid' : ''}`}>
-          {post.assets.map((asset) => (
-            <a key={asset.id} href={asset.url} target="_blank" rel="noreferrer" className="post-image-link">
-              <img src={asset.url} alt="Attached to post" loading="lazy" />
-            </a>
-          ))}
+      <PostContent post={post} />
+      {post.repostedFromPostId && (
+        <div className="post-repost">
+          {post.repostedFromPost
+            ? post.repostedFromPost.body.trim()
+              ? <p className="post-body">{post.repostedFromPost.body}</p>
+              : <p className="muted-copy">Original post has no text.</p>
+            : <p className="muted-copy">Original post unavailable</p>}
         </div>
       )}
 
@@ -282,5 +316,27 @@ export function PostCard({
         </div>
       )}
     </article>
+  )
+}
+
+export function PostContent({ post }: { post: Pick<Post, 'body' | 'assets'> }) {
+  const body = typeof post.body === 'string' ? post.body : ''
+  const assets = Array.isArray(post.assets)
+    ? post.assets.filter((asset) => Boolean(asset) && typeof asset.url === 'string' && asset.url.length > 0)
+    : []
+
+  return (
+    <>
+      {body.trim() && <p className="post-body">{body}</p>}
+      {!!assets.length && (
+        <div className={`post-images ${assets.length > 1 ? 'post-images--grid' : ''}`}>
+          {assets.map((asset) => (
+            <a key={asset.id || asset.url} href={asset.url} target="_blank" rel="noreferrer" className="post-image-link">
+              <img src={asset.url} alt="Attached to post" loading="lazy" />
+            </a>
+          ))}
+        </div>
+      )}
+    </>
   )
 }

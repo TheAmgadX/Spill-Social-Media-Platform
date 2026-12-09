@@ -30,6 +30,28 @@ export interface PrivateUser extends PublicUser {
   birthdate: string
 }
 
+export interface UpdateMeInput {
+  username?: string
+  displayName?: string
+  bio?: string | null
+  coverColor?: string | null
+  coverAssetId?: string | null
+  avatarAssetId?: string | null
+}
+
+export interface FeedbackInput {
+  category: string
+  message: string
+}
+
+export interface FeedbackResponse {
+  id: string
+  userId?: string
+  category: string
+  message: string
+  createdAt: string
+}
+
 export interface Asset {
   id: string
   url: string
@@ -97,7 +119,6 @@ export interface SearchResultPage {
   pagination: Pagination
 }
 
-
 export interface BlockedUser {
   id: string
   username: string
@@ -113,13 +134,5 @@ export interface HistoryEntry {
   entityType: string
   entityId: string
   metadata?: Record<string, unknown>
-  createdAt: string
-}
-
-export interface FeedbackReceipt {
-  id: string
-  userId?: string
-  category: string
-  message: string
   createdAt: string
 }

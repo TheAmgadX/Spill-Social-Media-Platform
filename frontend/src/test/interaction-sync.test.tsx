@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
-import { PostCard } from '../components/PostCard'
+import { PostCard, PostContent } from '../components/PostCard'
 import { api, setAccessToken } from '../services/api'
 import { AuthContext, type AuthContextValue } from '../services/auth-context'
 import { MemoryRouter } from 'react-router-dom'
@@ -59,6 +59,24 @@ const authValue: AuthContextValue = {
   dismissNotice: vi.fn(),
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise
+  })
+  return { promise, resolve }
+}
+
+function renderPostCardAs(user: PrivateUser | null, onHidden = vi.fn()) {
+  return render(
+    <AuthContext.Provider value={{ ...authValue, user }}>
+      <MemoryRouter>
+        <PostCard post={post} onChange={vi.fn()} onHidden={onHidden} />
+      </MemoryRouter>
+    </AuthContext.Provider>,
+  )
+}
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
@@ -67,6 +85,57 @@ afterEach(() => {
 })
 
 describe('follow and share synchronization', () => {
+  it('lets an authenticated non-author hide a post without exposing edit or delete', async () => {
+    const hidePost = vi.spyOn(api, 'hidePost').mockResolvedValue()
+    const onHidden = vi.fn()
+    renderPostCardAs(currentUser, onHidden)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+
+    await waitFor(() => expect(hidePost).toHaveBeenCalledOnce())
+    expect(hidePost).toHaveBeenCalledWith(post.id)
+    expect(onHidden).toHaveBeenCalledWith(post.id)
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+  })
+
+  it('does not expose Hide to an unauthenticated user', () => {
+    renderPostCardAs(null)
+
+    expect(screen.queryByRole('button', { name: 'Hide' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+  })
+
+  it('prevents duplicate hide requests and shows loading and success states', async () => {
+    const pending = deferred<void>()
+    const hidePost = vi.spyOn(api, 'hidePost').mockReturnValue(pending.promise)
+    const onHidden = vi.fn()
+    renderPostCardAs(currentUser, onHidden)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+    expect(screen.getByRole('button', { name: 'Hiding…' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Hiding…' }))
+    expect(hidePost).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      pending.resolve(undefined)
+      await pending.promise
+    })
+    expect(onHidden).toHaveBeenCalledWith(post.id)
+  })
+
+  it('shows hide errors and allows retrying', async () => {
+    const hidePost = vi.spyOn(api, 'hidePost').mockRejectedValue(new Error('Hide unavailable'))
+    renderPostCardAs(currentUser)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Hide unavailable')
+    expect(hidePost).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Hide' })).toBeEnabled()
+  })
+
   it('updates both users’ follow counters from the confirmed follow state', async () => {
     window.history.replaceState({}, '', '/u/target')
     vi.spyOn(api, 'refresh').mockResolvedValue('test-token')
@@ -81,17 +150,17 @@ describe('follow and share synchronization', () => {
     const followButton = await screen.findByRole('button', { name: 'Follow' })
     fireEvent.click(followButton)
 
-    await screen.findByRole('button', { name: 'Following' })
+    await screen.findByRole('button', { name: 'Unfollow profile' })
     expect(follow).toHaveBeenCalledTimes(1)
     expect(follow).toHaveBeenLastCalledWith(targetUser.id, true)
-    expect(screen.getByRole('button', { name: '4 followers' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'View followers' })).toHaveTextContent('4')
     expect(screen.getByText('2', { selector: 'strong' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Following' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unfollow profile' }))
 
     await screen.findByRole('button', { name: 'Follow' })
     expect(follow).toHaveBeenLastCalledWith(targetUser.id, false)
-    expect(screen.getByRole('button', { name: '3 followers' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'View followers' })).toHaveTextContent('3')
     expect(screen.getByText('1', { selector: 'strong' })).toBeInTheDocument()
   })
 
@@ -110,7 +179,7 @@ describe('follow and share synchronization', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Network unavailable')
     expect(screen.getByRole('button', { name: 'Follow' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '3 followers' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'View followers' })).toHaveTextContent('3')
     expect(screen.getByText('1', { selector: 'strong' })).toBeInTheDocument()
   })
 
@@ -168,5 +237,15 @@ describe('follow and share synchronization', () => {
     expect(getPost).not.toHaveBeenCalled()
     expect(onChange).not.toHaveBeenCalled()
     expect(screen.getByText('0 shares')).toBeInTheDocument()
+  })
+})
+
+describe('shared post content', () => {
+  it('renders empty or missing attachments without throwing or leaving empty media markup', () => {
+    const { container, rerender } = render(<PostContent post={{ body: '', assets: [] }} />)
+
+    expect(container.querySelector('.post-body, .post-images')).not.toBeInTheDocument()
+    rerender(<PostContent post={{ body: '', assets: undefined }} />)
+    expect(container.querySelector('.post-body, .post-images')).not.toBeInTheDocument()
   })
 })
