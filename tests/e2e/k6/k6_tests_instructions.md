@@ -1,4 +1,4 @@
-SPILL k6 TESTS v2 (performance + load, now also covers hide, repost, block, feedback, history, deleted posts, restore)
+SPILL k6 TESTS (performance + load, now also covers hide, repost, block, feedback, history, deleted posts, restore)
 
 FILES
   common.js       helpers (creates login tokens for seeded users, sends requests)
