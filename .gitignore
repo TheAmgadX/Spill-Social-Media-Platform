@@ -26,3 +26,6 @@ profile.pprof
 .vscode/
 *.swp
 *~
+
+docs/perf/k6/capacity
+__pycache__/

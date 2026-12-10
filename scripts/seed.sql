@@ -1,9 +1,12 @@
 -- Parameterized, idempotent database seeder across ALL public tables.
 -- Placeholders replaced safely by cmd/seed/main.go:
---   __USERS__           : target total users (minimum 4)
---   __POSTS_PER_USER__  : posts per user (e.g., 100)
---   __LIKES_PER_POST__  : target likes per post (capped safely at total users)
---   __COMMENTS_PER_POST__: comments per post
+--   __USERS__                  : target total users (minimum 4)
+--   __POSTS_PER_USER__         : posts per user (e.g., 10 or 100)
+--   __LIKES_PER_POST__         : target likes per post (capped safely at total users)
+--   __COMMENTS_PER_POST__      : comments per post
+--   __SHARES_PER_USER__        : shares per user (capped safely at total posts)
+--   __FOLLOWS_PER_USER__       : follows per user (capped safely at total users - 1)
+--   __NOTIFICATIONS_PER_USER__ : sample notifications per user
 -- Run with MIGRATION_DATABASE_URL (never with api_app).
 
 -- 1. Core demo users (4 fixed accounts)
@@ -109,17 +112,21 @@ SET storage_bucket    = EXCLUDED.storage_bucket,
     height_px         = EXCLUDED.height_px,
     sha256            = EXCLUDED.sha256;
 
--- 5. Follows (3 follows per user; trg_follows_counter updates counts)
+-- 5. Follows (__FOLLOWS_PER_USER__ follows per user; trg_follows_counter updates counts)
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn, count(*) OVER () AS total
   FROM public.users
   LIMIT __USERS__::int
+),
+follow_offsets AS (
+  SELECT generate_series(1, LEAST(GREATEST(__FOLLOWS_PER_USER__::int, 0), GREATEST((SELECT total FROM target_users LIMIT 1) - 1, 0))) AS off
 )
 INSERT INTO public.follows (follower_id, followee_id)
 SELECT u1.id, u2.id
 FROM target_users u1
+CROSS JOIN follow_offsets fo
 JOIN target_users u2
-  ON u2.rn IN (((u1.rn) % u1.total) + 1, ((u1.rn + 2) % u1.total) + 1, ((u1.rn + 5) % u1.total) + 1)
+  ON u2.rn = (((u1.rn + fo.off - 1) % u1.total) + 1)
 WHERE u1.id <> u2.id
 ON CONFLICT (follower_id, followee_id) DO NOTHING;
 
@@ -245,20 +252,73 @@ JOIN target_users u ON u.rn = (((lp.post_num + lp.l_idx - 1) % lp.total_users) +
 ORDER BY u.id, lp.post_id
 ON CONFLICT (user_id, post_id) DO NOTHING;
 
--- 10. Shares (1 share per user; trg_shares_counter updates share_count)
+-- 10. Shares (__SHARES_PER_USER__ shares per user; trg_shares_counter updates share_count)
 WITH target_users AS (
   SELECT id, row_number() OVER (ORDER BY id) AS rn, count(*) OVER () AS total
   FROM public.users
   LIMIT __USERS__::int
+),
+share_plan AS (
+  SELECT
+    u.id AS user_id,
+    u.rn AS user_rn,
+    u.total AS total_users,
+    s_idx,
+    (u.total * GREATEST(__POSTS_PER_USER__::int, 1)) AS total_posts
+  FROM target_users u
+  CROSS JOIN generate_series(
+    1,
+    LEAST(
+      GREATEST(__SHARES_PER_USER__::int, 0),
+      GREATEST(u.total * GREATEST(__POSTS_PER_USER__::int, 1), 0)
+    )
+  ) AS s_idx
 )
 INSERT INTO public.shares (id, user_id, post_id, quote)
 SELECT
-  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-share-' || u.id::text),
-  u.id,
-  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || (((u.rn - 1) * GREATEST(__POSTS_PER_USER__::int, 1)) + 1)),
-  'Sharing post #' || u.rn || ' — benchmarking Spill at scale.'
-FROM target_users u
+  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-share-' || sp.user_id::text || '-' || sp.s_idx),
+  sp.user_id,
+  extensions.uuid_generate_v5(
+    '6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid,
+    'spill-post-' || ((((sp.user_rn - 1) * GREATEST(__POSTS_PER_USER__::int, 1) + sp.s_idx - 1) % sp.total_posts) + 1)
+  ),
+  'Sharing post #' || sp.user_rn || '-' || sp.s_idx || ' — benchmarking Spill at scale.'
+FROM share_plan sp
 ON CONFLICT (user_id, post_id) DO NOTHING;
+
+-- 11. Notifications (__NOTIFICATIONS_PER_USER__ notifications per user)
+WITH target_users AS (
+  SELECT id, row_number() OVER (ORDER BY id) AS rn, count(*) OVER () AS total
+  FROM public.users
+  LIMIT __USERS__::int
+),
+notif_plan AS (
+  SELECT
+    u.id AS user_id,
+    u.rn AS user_rn,
+    u.total AS total_users,
+    n_idx
+  FROM target_users u
+  CROSS JOIN generate_series(1, GREATEST(__NOTIFICATIONS_PER_USER__::int, 0)) AS n_idx
+  WHERE u.total > 1
+)
+INSERT INTO public.notifications (id, user_id, actor_id, type, post_id, read_at, created_at)
+SELECT
+  extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-notif-' || np.user_id::text || '-' || np.n_idx),
+  np.user_id,
+  actor.id,
+  (ARRAY['like', 'comment', 'repost', 'follow'])[((np.n_idx - 1) % 4) + 1]::public.notification_type,
+  CASE
+    WHEN ((np.n_idx - 1) % 4) = 3 THEN NULL
+    ELSE extensions.uuid_generate_v5('6ba7b810-9dad-11d1-80b4-00c04fd430c8'::uuid, 'spill-post-' || (((np.user_rn - 1) * GREATEST(__POSTS_PER_USER__::int, 1)) + 1))
+  END,
+  CASE WHEN np.n_idx % 2 = 0 THEN now() ELSE NULL END,
+  now() - (np.n_idx * interval '1 minute')
+FROM notif_plan np
+JOIN target_users actor
+  ON actor.rn = ((np.user_rn + np.n_idx - 1) % np.total_users) + 1
+WHERE actor.id <> np.user_id
+ON CONFLICT (id) DO NOTHING;
 
 -- 11. Login Codes (1 sample consumed OTP record per user)
 WITH target_users AS (
