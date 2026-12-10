@@ -4437,7 +4437,7 @@ paths:
     put:
       operationId: blockUser
       summary: Block a user
-      description: Idempotently blocks the target user `{id}` for the authenticated caller and returns `{"blocked": true}`. Self-blocking is rejected with `422`.
+      description: 'Idempotently blocks the target user `{id}` for the authenticated caller and returns `{"blocked": true}`. Self-blocking is rejected with `422`.'
       tags: [Moderation]
       security:
         - BearerAuth: []
@@ -4475,7 +4475,7 @@ paths:
     delete:
       operationId: unblockUser
       summary: Unblock a user
-      description: Idempotently removes a block on target user `{id}` for the authenticated caller and returns `{"blocked": false}`.
+      description: 'Idempotently removes a block on target user `{id}` for the authenticated caller and returns `{"blocked": false}`.'
       tags: [Moderation]
       security:
         - BearerAuth: []
