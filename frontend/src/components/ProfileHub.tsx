@@ -10,7 +10,8 @@ import {
   type AvatarStyle,
 } from '../services/profile-extras'
 import { useAuth } from '../services/useAuth'
-import type { BlockedUser, HistoryEntry, Page, Post, PrivateUser, PublicUser } from '../types'
+import type { BlockedUser, Page, Post, PrivateUser, PublicUser } from '../types'
+import { ActivityLogSection } from './ActivityLogView'
 import { Avatar } from './Avatar'
 import { FireworksLayer } from './FireworksLayer'
 import { Icon } from './Icon'
@@ -247,10 +248,17 @@ function ProfileHub({ user }: { user: PrivateUser }) {
   }, [leaveAccountManagement])
 
   useEffect(() => subscribePostChanges((change) => {
-    setPostItems((current) => change.type === 'deleted'
-      ? current.filter((post) => post.id !== change.postId)
-      : current.map((post) => post.id === change.post.id ? change.post : post))
-  }), [setPostItems])
+    setPostItems((current) => {
+      if (change.type === 'created') {
+        if (change.post.authorId !== user.id) return current
+        return [change.post, ...current.filter((post) => post.id !== change.post.id)]
+      }
+      if (change.type === 'deleted') {
+        return current.filter((post) => post.id !== change.postId)
+      }
+      return current.map((post) => post.id === change.post.id ? change.post : post)
+    })
+  }), [setPostItems, user.id])
 
   return (
     <ProfileLayout
@@ -736,7 +744,6 @@ function SettingsPanel({
 const fetchDeleted = (cursor: string | null) => api.getDeletedPosts(cursor)
 const fetchHidden = (cursor: string | null) => api.getHiddenPosts(cursor)
 const fetchBlocks = (cursor: string | null) => api.getBlocks(cursor)
-const fetchHistory = (cursor: string | null) => api.getHistory(cursor)
 
 function DeletedPosts({ onRestored }: { onRestored: (post: Post) => void }) {
   const list = useCursorList<Post>(fetchDeleted)
@@ -979,36 +986,7 @@ function ContactUs({ onBack }: { onBack: () => void }) {
 
 /* ---------- History ---------- */
 
-function describeHistory(entry: HistoryEntry): string {
-  if (entry.action === 'like') return 'Liked a post'
-  if (entry.action === 'comment') return 'Commented on a post'
-  if (entry.action === 'repost') return 'Reposted a post'
-  return entry.action
-}
-
 function HistoryPanel({ onBack }: { onBack: () => void }) {
-  const list = useCursorList<HistoryEntry>(fetchHistory)
-  const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null)
-  const [clearing, setClearing] = useState(false)
-  const clearInFlight = useRef(false)
-
-  async function clear() {
-    if (clearInFlight.current || !window.confirm('Clear your activity history? This cannot be undone.')) return
-    clearInFlight.current = true
-    setClearing(true)
-    setFeedback(null)
-    try {
-      await api.clearHistory()
-      list.reset()
-      setFeedback({ message: 'History cleared.', error: false })
-    } catch (caught) {
-      setFeedback({ message: messageOf(caught, 'Could not clear your history.'), error: true })
-    } finally {
-      clearInFlight.current = false
-      setClearing(false)
-    }
-  }
-
   return (
     <ProfileSecondaryPage
       title="History"
@@ -1016,29 +994,7 @@ function HistoryPanel({ onBack }: { onBack: () => void }) {
       onBack={onBack}
       className="profile-history-page"
     >
-      <section className="history-section" aria-labelledby="history-activity-heading">
-        <div className="history-section-header">
-          <h3 id="history-activity-heading">Activity Log</h3>
-          <button type="button" className="btn-quiet" onClick={() => void clear()} disabled={clearing || list.loading}>
-            {clearing ? 'Clearing…' : 'Clear Log'}
-          </button>
-        </div>
-        <div className="stack mt-16">
-          {feedback && <p className={feedback.error ? 'inline-error' : 'status'} role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
-          {!list.loading && !list.error && list.items.length === 0 && <p className="history-empty">No activity yet.</p>}
-          {!!list.items.length && (
-            <ol className="history-list">
-              {list.items.map((entry) => (
-                <li key={entry.id} className="history-item">
-                  <span>{describeHistory(entry)}</span>
-                  <time className="muted" dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
-                </li>
-              ))}
-            </ol>
-          )}
-          <ListFooter loading={list.loading} hasMore={list.hasMore} error={list.error} onMore={list.loadMore} onRetry={list.retry} />
-        </div>
-      </section>
+      <ActivityLogSection headingLevel={3} />
     </ProfileSecondaryPage>
   )
 }

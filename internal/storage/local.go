@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -206,6 +207,7 @@ func (c *LocalClient) HandleSignedUpload(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := c.PutObject(bucket, objectKey, data); err != nil {
+		slog.Error("failed to store uploaded object", "bucket", bucket, "key", objectKey, "error", err)
 		http.Error(w, "failed to store uploaded object", http.StatusInternalServerError)
 		return
 	}

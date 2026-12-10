@@ -71,7 +71,7 @@ export interface Post {
   shareCount: number
   liked: boolean | null
   repostedFromPostId?: string | null
-  repostedFromPost?: { id: string; authorId: string; body: string; createdAt: string } | null
+  repostedFromPost?: Post | null
   createdAt: string
 }
 
@@ -131,8 +131,25 @@ export interface BlockedUser {
 export interface HistoryEntry {
   id: string
   action: 'like' | 'comment' | 'repost' | string
-  entityType: string
-  entityId: string
+  entityType?: string
+  entityId?: string
   metadata?: Record<string, unknown>
+  postId?: string | null
+  postPreview?: string | null
+  commentPreview?: string | null
+  targetAuthorUsername?: string | null
+  targetAuthorDisplayName?: string | null
+  createdAt: string
+}
+
+export interface NotificationItem {
+  id: string
+  type: 'like' | 'comment' | 'repost' | 'follow' | string
+  actor: PublicUser
+  postId?: string | null
+  postPreview?: string | null
+  commentId?: string | null
+  commentPreview?: string | null
+  readAt: string | null
   createdAt: string
 }

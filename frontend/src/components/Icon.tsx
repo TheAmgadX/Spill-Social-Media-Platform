@@ -6,6 +6,7 @@ export type IconName =
   | 'user'
   | 'heart'
   | 'message'
+  | 'repost'
   | 'share'
   | 'image'
   | 'plus'
@@ -21,6 +22,10 @@ export type IconName =
   | 'info'
   | 'mail'
   | 'more-horizontal'
+  | 'bell'
+  | 'activity'
+  | 'user-plus'
+  | 'check'
 
 export function Icon({
   name,
@@ -46,6 +51,7 @@ export function Icon({
     user: <><circle cx="12" cy="8" r="3.3" /><path d="M5 21c.7-3.4 3.2-5.2 7-5.2s6.3 1.8 7 5.2" /></>,
     heart: <path d="M20.5 8.7c0 5-8.5 10.1-8.5 10.1S3.5 13.7 3.5 8.7a4.2 4.2 0 0 1 7.8-2.2l.7 1 .7-1a4.2 4.2 0 0 1 7.8 2.2Z" />,
     message: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-9.5A7.5 7.5 0 0 1 10.5 4h2A7.5 7.5 0 0 1 20 11.5Z" /><path d="M8 11h8M8 14h5" /></>,
+    repost: <><path d="m17 2 4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14" /><path d="m7 22-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" /></>,
     share: <><path d="M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5" /><path d="M5 12v8h14v-8" /></>,
     image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9" r="1.5" /><path d="m21 15-5-5L5 20" /></>,
     plus: <><path d="M12 5v14M5 12h14" /></>,
@@ -61,6 +67,10 @@ export function Icon({
     info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></>,
     mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
     'more-horizontal': <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
+    bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></>,
+    activity: <path d="M22 12h-4l-3 9L9 3l-3 9H2" />,
+    'user-plus': <><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="8.5" cy="7" r="4" /><path d="M20 8v6M23 11h-6" /></>,
+    check: <path d="M20 6 9 17l-5-5" />,
   }
 
   return <svg {...common}>{paths[name]}</svg>

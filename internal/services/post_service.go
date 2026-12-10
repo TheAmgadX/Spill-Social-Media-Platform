@@ -38,6 +38,7 @@ type PostService struct {
 	repo                 PostRepository
 	storagePublicBaseURL string
 	indexer              SearchIndexer
+	notifications        NotificationRecorder
 }
 
 func NewPostService(repo PostRepository, storagePublicBaseURL string) *PostService {
@@ -50,6 +51,11 @@ func NewPostService(repo PostRepository, storagePublicBaseURL string) *PostServi
 // SetIndexer attaches an optional SearchIndexer to sync post writes and deletes.
 func (s *PostService) SetIndexer(indexer SearchIndexer) {
 	s.indexer = indexer
+}
+
+// SetNotifications attaches an optional NotificationRecorder for like and repost events.
+func (s *PostService) SetNotifications(recorder NotificationRecorder) {
+	s.notifications = recorder
 }
 
 func (s *PostService) ToPostResponse(p *models.PostDetail) views.PostResponse {
@@ -139,7 +145,8 @@ func (s *PostService) RepostPost(ctx context.Context, authorID, originalPostID, 
 		return nil, err
 	}
 
-	if _, err := s.repo.GetPostByID(ctx, cleanOrigID, nil); err != nil {
+	origPost, err := s.repo.GetPostByID(ctx, cleanOrigID, nil)
+	if err != nil {
 		if errors.Is(err, models.ErrNotFound) {
 			return nil, ErrNotFound
 		}
@@ -170,6 +177,10 @@ func (s *PostService) RepostPost(ctx context.Context, authorID, originalPostID, 
 		"repostedFromPostId": cleanOrigID,
 	}); err != nil {
 		return nil, err
+	}
+
+	if s.notifications != nil && origPost != nil && origPost.AuthorID != cleanAuthorID {
+		s.notifications.Notify(ctx, origPost.AuthorID, cleanAuthorID, models.NotificationTypeRepost, &cleanOrigID, nil)
 	}
 
 	runIndexHook(s.indexer, "index post "+repost.ID, func(idxCtx context.Context) error {
@@ -211,6 +222,9 @@ func (s *PostService) DeleteRepost(ctx context.Context, currentUserID, originalP
 		runIndexHook(s.indexer, "delete post "+idCopy, func(idxCtx context.Context) error {
 			return s.indexer.DeletePost(idxCtx, idCopy)
 		})
+	}
+	if s.notifications != nil {
+		s.notifications.RemoveNotification(ctx, "", cleanUserID, models.NotificationTypeRepost, &cleanOrigID, nil)
 	}
 	return nil
 }
@@ -287,6 +301,9 @@ func (s *PostService) DeletePost(ctx context.Context, id, currentUserID, userRol
 	if existing.RepostedFromPostID != nil {
 		if _, err := s.repo.DeleteHistoryByActionEntity(ctx, existing.AuthorID, models.HistoryActionRepost, "post", cleanID); err != nil {
 			return err
+		}
+		if s.notifications != nil {
+			s.notifications.RemoveNotification(ctx, "", existing.AuthorID, models.NotificationTypeRepost, existing.RepostedFromPostID, nil)
 		}
 	}
 
@@ -530,7 +547,8 @@ func (s *PostService) LikePost(ctx context.Context, currentUserID, postID string
 	}
 
 	// Verify post exists and not soft-deleted
-	if _, err := s.repo.GetPostByID(ctx, cleanPostID, nil); err != nil {
+	post, err := s.repo.GetPostByID(ctx, cleanPostID, nil)
+	if err != nil {
 		if errors.Is(err, models.ErrNotFound) {
 			return false, ErrNotFound
 		}
@@ -548,6 +566,9 @@ func (s *PostService) LikePost(ctx context.Context, currentUserID, postID string
 		}); err != nil {
 			return false, err
 		}
+		if s.notifications != nil && post != nil && post.AuthorID != cleanUserID {
+			s.notifications.Notify(ctx, post.AuthorID, cleanUserID, models.NotificationTypeLike, &cleanPostID, nil)
+		}
 	}
 	// PUT /posts/{id}/like is idempotent and returns current state (liked: true)
 	return true, nil
@@ -560,7 +581,8 @@ func (s *PostService) UnlikePost(ctx context.Context, currentUserID, postID stri
 	}
 
 	// Verify post exists and not soft-deleted
-	if _, err := s.repo.GetPostByID(ctx, cleanPostID, nil); err != nil {
+	post, err := s.repo.GetPostByID(ctx, cleanPostID, nil)
+	if err != nil {
 		if errors.Is(err, models.ErrNotFound) {
 			return false, ErrNotFound
 		}
@@ -573,6 +595,9 @@ func (s *PostService) UnlikePost(ctx context.Context, currentUserID, postID stri
 	}
 	if _, err := s.repo.DeleteHistoryByActionEntity(ctx, cleanUserID, models.HistoryActionLike, "post", cleanPostID); err != nil {
 		return false, err
+	}
+	if s.notifications != nil && post != nil {
+		s.notifications.RemoveNotification(ctx, post.AuthorID, cleanUserID, models.NotificationTypeLike, &cleanPostID, nil)
 	}
 	// DELETE /posts/{id}/like returns current state (liked: false)
 	return false, nil

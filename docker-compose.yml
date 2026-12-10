@@ -16,6 +16,7 @@ services:
       - ./migrations/000004_hidden_posts.up.sql:/docker-entrypoint-initdb.d/04_hidden_posts.up.sql:ro
       - ./migrations/000005_user_blocks_feedback_history_and_reposts.up.sql:/docker-entrypoint-initdb.d/05_user_blocks_feedback_history_and_reposts.up.sql:ro
       - ./migrations/000006_cover_asset_guard.up.sql:/docker-entrypoint-initdb.d/06_cover_asset_guard.up.sql:ro
+      - ./migrations/000007_notifications.up.sql:/docker-entrypoint-initdb.d/07_notifications.up.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d spill"]
       interval: 5s

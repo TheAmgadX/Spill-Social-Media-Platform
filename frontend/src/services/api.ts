@@ -5,6 +5,7 @@ import type {
   FeedbackInput,
   FeedbackResponse,
   HistoryEntry,
+  NotificationItem,
   Comment,
   Page,
   Post,
@@ -245,6 +246,18 @@ export const api = {
     })
   },
 
+  repostPost(postId: string, body = ''): Promise<Post> {
+    const trimmed = body.trim()
+    return request(`/posts/${encodeURIComponent(postId)}/repost`, {
+      method: 'POST',
+      body: JSON.stringify(trimmed ? { body: trimmed } : {}),
+    })
+  },
+
+  deleteRepost(postId: string): Promise<void> {
+    return request(`/posts/${encodeURIComponent(postId)}/repost`, { method: 'DELETE' })
+  },
+
   getComments(postId: string, cursor?: string | null): Promise<Page<Comment>> {
     return request<Page<Comment> | null>(`/posts/${encodeURIComponent(postId)}/comments${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
       .then(normalizePage)
@@ -331,6 +344,23 @@ export const api = {
 
   clearHistory(): Promise<void> {
     return request('/me/history', { method: 'DELETE' })
+  },
+
+  getNotifications(cursor?: string | null): Promise<Page<NotificationItem>> {
+    return request<Page<NotificationItem> | null>(`/notifications${queryString({ cursor: cursor ?? undefined, limit: 20 })}`)
+      .then(normalizePage)
+  },
+
+  getUnreadNotificationCount(): Promise<{ unreadCount: number }> {
+    return request('/notifications/unread-count')
+  },
+
+  markNotificationRead(notificationId: string): Promise<{ read: boolean }> {
+    return request(`/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'PATCH' })
+  },
+
+  markAllNotificationsRead(): Promise<{ unreadCount: number }> {
+    return request('/notifications/mark-all-read', { method: 'POST', body: JSON.stringify({}) })
   },
 
   async uploadImage(file: File, kind: 'post_image' | 'avatar' = 'post_image'): Promise<Asset> {

@@ -531,13 +531,18 @@ type FeedbackItem struct {
 }
 
 type HistoryItem struct {
-	ID         string         `json:"id"`
-	UserID     string         `json:"userId"`
-	Action     HistoryAction  `json:"action"`
-	EntityType *string        `json:"entityType,omitempty"`
-	EntityID   *string        `json:"entityId,omitempty"`
-	Metadata   map[string]any `json:"metadata"`
-	CreatedAt  time.Time      `json:"createdAt"`
+	ID                      string         `json:"id"`
+	UserID                  string         `json:"userId"`
+	Action                  HistoryAction  `json:"action"`
+	EntityType              *string        `json:"entityType,omitempty"`
+	EntityID                *string        `json:"entityId,omitempty"`
+	Metadata                map[string]any `json:"metadata"`
+	TargetPostID            *string        `json:"postId,omitempty"`
+	PostPreview             *string        `json:"postPreview,omitempty"`
+	CommentPreview          *string        `json:"commentPreview,omitempty"`
+	TargetAuthorUsername    *string        `json:"targetAuthorUsername,omitempty"`
+	TargetAuthorDisplayName *string        `json:"targetAuthorDisplayName,omitempty"`
+	CreatedAt               time.Time      `json:"createdAt"`
 }
 
 // BlockUser idempotently inserts a block edge. Returns whether a new row was inserted.
@@ -740,16 +745,28 @@ func (r *Repository) GetUserHistory(ctx context.Context, userID string, limit in
 	limitPlaceholder := "$2"
 	if cursorTime != nil && cursorID != "" {
 		args = append(args, *cursorTime, cursorID)
-		cursorClause = "\n  AND (created_at, id) < ($2, $3::uuid)"
+		cursorClause = "\n  AND (h.created_at, h.id) < ($2, $3::uuid)"
 		limitPlaceholder = "$4"
 	}
 	args = append(args, limit)
 
 	query := `
-SELECT id, user_id, action::text, entity_type, entity_id, metadata, created_at
-FROM public.user_history
-WHERE user_id = $1::uuid` + cursorClause + `
-ORDER BY created_at DESC, id DESC
+SELECT h.id, h.user_id, h.action::text, h.entity_type, h.entity_id, h.metadata, h.created_at,
+       p.id AS target_post_id,
+       CASE WHEN p.deleted_at IS NULL THEN p.body ELSE NULL END AS post_body,
+       CASE WHEN c.deleted_at IS NULL THEN c.body ELSE NULL END AS comment_body,
+       CASE WHEN u.deleted_at IS NULL THEN u.username ELSE NULL END AS target_author_username,
+       CASE WHEN u.deleted_at IS NULL THEN u.display_name ELSE NULL END AS target_author_display_name
+FROM public.user_history h
+LEFT JOIN public.posts p ON p.id = COALESCE(
+  CASE WHEN (h.metadata->>'postId') ~ '^[0-9a-fA-F-]{36}$' THEN (h.metadata->>'postId')::uuid END,
+  CASE WHEN (h.metadata->>'repostedFromPostId') ~ '^[0-9a-fA-F-]{36}$' THEN (h.metadata->>'repostedFromPostId')::uuid END,
+  CASE WHEN h.entity_type = 'post' THEN h.entity_id END
+)
+LEFT JOIN public.users u ON u.id = p.author_id
+LEFT JOIN public.comments c ON h.entity_type = 'comment' AND c.id = h.entity_id
+WHERE h.user_id = $1::uuid` + cursorClause + `
+ORDER BY h.created_at DESC, h.id DESC
 LIMIT ` + limitPlaceholder + `;`
 
 	rows, err := r.db.Query(ctx, query, args...)
@@ -771,6 +788,11 @@ LIMIT ` + limitPlaceholder + `;`
 			&item.EntityID,
 			&rawMeta,
 			&item.CreatedAt,
+			&item.TargetPostID,
+			&item.PostPreview,
+			&item.CommentPreview,
+			&item.TargetAuthorUsername,
+			&item.TargetAuthorDisplayName,
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan user history row: %w", err)
 		}
