@@ -10,8 +10,10 @@ import {
   useNavigate,
   useParams,
 } from 'react-router-dom'
+import { ActivityPage } from './components/ActivityLogView'
 import { Avatar } from './components/Avatar'
 import { Icon } from './components/Icon'
+import { NotificationsPage } from './components/NotificationsPage'
 import { PostCard } from './components/PostCard'
 import { ProfileSwitch } from './components/ProfileHub'
 import { ProfileLayout, type ProfileSection } from './components/ProfileLayout'
@@ -122,12 +124,31 @@ function AppFrame() {
     ? mobileAccountExpansion.expanded
     : accountRouteActive
   const mobileMenuToggle = useRef<HTMLButtonElement>(null)
+  const [unreadNotifications, setUnreadNotifications] = useState(0)
+  const userId = user?.id
   const accountHref = `${profilePath}?account=settings`
   const historyHref = `${profilePath}?account=history`
   const aboutHref = `${accountHref}&settings=about`
   const contactHref = `${accountHref}&settings=contact`
   const aboutActive = settingsActive && new URLSearchParams(location.search).get('settings') === 'about'
   const contactActive = settingsActive && new URLSearchParams(location.search).get('settings') === 'contact'
+
+  useEffect(() => {
+    if (!userId) return undefined
+    let cancelled = false
+    api.getUnreadNotificationCount()
+      .then((res) => {
+        if (!cancelled && typeof res?.unreadCount === 'number') {
+          setUnreadNotifications(res.unreadCount)
+        }
+      })
+      .catch(() => {
+        // Unread badge sync is best-effort.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [userId, location.pathname])
 
   function setAccountMenuExpanded(expanded: boolean) {
     setAccountExpansion({ routeKey, expanded })
@@ -203,6 +224,16 @@ function AppFrame() {
             <span className="sidebar-section-label">Main</span>
             <NavLink to="/" end className={({ isActive }) => `nav-item ${isActive ? 'is-active' : ''}`}><Icon name="home" size={18} /><span>Home</span></NavLink>
             <NavLink to="/search" end className={({ isActive }) => `nav-item ${isActive ? 'is-active' : ''}`}><Icon name="compass" size={18} /><span>Explore</span></NavLink>
+            <NavLink to="/notifications" end className={({ isActive }) => `nav-item ${isActive ? 'is-active' : ''}`}>
+              <Icon name="bell" size={18} />
+              <span>Notifications</span>
+              {unreadNotifications > 0 && (
+                <span className="nav-badge" aria-label={`${unreadNotifications} unread notifications`}>
+                  {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                </span>
+              )}
+            </NavLink>
+            <NavLink to="/activity" end className={({ isActive }) => `nav-item ${isActive ? 'is-active' : ''}`}><Icon name="activity" size={18} /><span>Activity</span></NavLink>
           </nav>
           <section className="sidebar-account" aria-labelledby="sidebar-account-heading">
             <span id="sidebar-account-heading" className="sidebar-section-label">Account</span>
@@ -252,6 +283,8 @@ function AppFrame() {
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/search" element={<SearchPage />} />
+          <Route path="/notifications" element={<NotificationsPage unreadCount={unreadNotifications} onUnreadCountChange={setUnreadNotifications} />} />
+          <Route path="/activity" element={<ActivityPage />} />
           <Route path="/u/:username" element={<ProfileSwitch fallback={<ProfilePage />} />} />
           <Route path="/p/:postId" element={<PostDetailPage />} />
           <Route path="*" element={<NotFoundPage />} />
@@ -282,6 +315,11 @@ function AppFrame() {
       <nav className="mobile-nav" aria-label="Mobile navigation">
         <NavLink to="/" end aria-label="Home"><Icon name="home" /></NavLink>
         <NavLink to="/search" end aria-label="Explore"><Icon name="compass" /></NavLink>
+        <NavLink to="/notifications" end aria-label="Notifications" className={({ isActive }) => `mobile-nav-notifications ${isActive ? 'active' : ''}`}>
+          <Icon name="bell" />
+          {unreadNotifications > 0 && <span className="mobile-nav-badge" aria-hidden="true">{unreadNotifications > 9 ? '9+' : unreadNotifications}</span>}
+        </NavLink>
+        <NavLink to="/activity" end aria-label="Activity"><Icon name="activity" /></NavLink>
         <NavLink to={`/u/${encodeURIComponent(user.username)}`} aria-label="Profile"><Icon name="user" /></NavLink>
       </nav>
     </div>
@@ -553,7 +591,14 @@ function HomePage() {
   }, [loadSource])
 
   useEffect(() => subscribePostChanges((change) => {
-    if (change.type === 'updated') {
+    if (change.type === 'created') {
+      deletedPostIdsRef.current.delete(change.post.id)
+      hiddenPostIdsRef.current.delete(change.post.id)
+      setFeed((current) => ({
+        ...current,
+        items: mergeSortedPosts([change.post], current.items),
+      }))
+    } else if (change.type === 'updated') {
       setFeed((current) => ({
         ...current,
         items: current.items.map((item) => item.id === change.post.id ? change.post : item),
@@ -852,6 +897,7 @@ function SearchPage() {
     setResult((current) => {
       if (!current) return current
       if (type !== 'posts') return current
+      if (change.type === 'created') return current
       if (change.type === 'deleted') {
         return { ...current, data: current.data.filter((item) => item.id !== change.postId) as SearchResultPage['data'] }
       }
@@ -1102,6 +1148,7 @@ function ProfilePage() {
 
   useEffect(() => subscribePostChanges((change) => {
     setPosts((current) => {
+      if (change.type === 'created') return current
       if (change.type === 'deleted') {
         return { ...current, items: current.items.filter((item) => item.id !== change.postId) }
       }

@@ -23,6 +23,7 @@ type CommentService struct {
 	repo                 CommentRepository
 	storagePublicBaseURL string
 	indexer              SearchIndexer
+	notifications        NotificationRecorder
 }
 
 func NewCommentService(repo CommentRepository, storagePublicBaseURL string) *CommentService {
@@ -35,6 +36,11 @@ func NewCommentService(repo CommentRepository, storagePublicBaseURL string) *Com
 // SetIndexer attaches an optional SearchIndexer to sync comment writes and deletes.
 func (s *CommentService) SetIndexer(indexer SearchIndexer) {
 	s.indexer = indexer
+}
+
+// SetNotifications attaches an optional NotificationRecorder for comment events.
+func (s *CommentService) SetNotifications(recorder NotificationRecorder) {
+	s.notifications = recorder
 }
 
 func (s *CommentService) ToCommentResponse(c *models.CommentDetail) views.CommentResponse {
@@ -68,7 +74,8 @@ func (s *CommentService) CreateComment(ctx context.Context, currentUserID, postI
 	}
 
 	// Verify post exists and is not soft-deleted
-	if _, err := s.repo.GetPostByID(ctx, cleanPostID, nil); err != nil {
+	post, err := s.repo.GetPostByID(ctx, cleanPostID, nil)
+	if err != nil {
 		if errors.Is(err, models.ErrNotFound) {
 			return nil, ErrNotFound
 		}
@@ -85,6 +92,10 @@ func (s *CommentService) CreateComment(ctx context.Context, currentUserID, postI
 		"postId": cleanPostID,
 	}); err != nil {
 		return nil, err
+	}
+
+	if s.notifications != nil && post != nil && post.AuthorID != cleanUserID {
+		s.notifications.Notify(ctx, post.AuthorID, cleanUserID, models.NotificationTypeComment, &cleanPostID, &comment.ID)
 	}
 
 	runIndexHook(s.indexer, "index comment "+comment.ID, func(idxCtx context.Context) error {
@@ -169,6 +180,10 @@ func (s *CommentService) DeleteComment(ctx context.Context, commentID, currentUs
 
 	if _, err := s.repo.DeleteHistoryByActionEntity(ctx, comment.AuthorID, models.HistoryActionComment, "comment", cleanCommentID); err != nil {
 		return err
+	}
+
+	if s.notifications != nil {
+		s.notifications.RemoveNotification(ctx, "", comment.AuthorID, models.NotificationTypeComment, nil, &cleanCommentID)
 	}
 
 	runIndexHook(s.indexer, "delete comment "+cleanCommentID, func(idxCtx context.Context) error {

@@ -1,6 +1,7 @@
 import type { Post } from '../types'
 
 export type PostChange =
+  | { type: 'created'; post: Post }
   | { type: 'updated'; post: Post }
   | { type: 'deleted'; postId: string }
 

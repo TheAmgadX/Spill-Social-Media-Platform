@@ -354,18 +354,56 @@ type FeedbackResponse struct {
 
 // HistoryEntryView represents an item in GET /me/history.
 type HistoryEntryView struct {
-	ID         string         `json:"id"`
-	Action     string         `json:"action"`
-	EntityType *string        `json:"entityType,omitempty"`
-	EntityID   *string        `json:"entityId,omitempty"`
-	Metadata   map[string]any `json:"metadata"`
-	CreatedAt  string         `json:"createdAt"`
+	ID                      string         `json:"id"`
+	Action                  string         `json:"action"`
+	EntityType              *string        `json:"entityType,omitempty"`
+	EntityID                *string        `json:"entityId,omitempty"`
+	Metadata                map[string]any `json:"metadata"`
+	PostID                  *string        `json:"postId,omitempty"`
+	PostPreview             *string        `json:"postPreview,omitempty"`
+	CommentPreview          *string        `json:"commentPreview,omitempty"`
+	TargetAuthorUsername    *string        `json:"targetAuthorUsername,omitempty"`
+	TargetAuthorDisplayName *string        `json:"targetAuthorDisplayName,omitempty"`
+	CreatedAt               string         `json:"createdAt"`
 }
 
 // HistoryListResponse wraps a paginated list of user activity history entries.
 type HistoryListResponse struct {
 	Data       []HistoryEntryView `json:"data"`
 	Pagination PaginationMeta     `json:"pagination"`
+}
+
+// ---------------------------------------------------------------------------
+// Notifications DTOs
+// ---------------------------------------------------------------------------
+
+// NotificationView represents a single notification in GET /notifications.
+type NotificationView struct {
+	ID             string             `json:"id"`
+	Type           string             `json:"type"`
+	Actor          PublicUserResponse `json:"actor"`
+	PostID         *string            `json:"postId,omitempty"`
+	PostPreview    *string            `json:"postPreview,omitempty"`
+	CommentID      *string            `json:"commentId,omitempty"`
+	CommentPreview *string            `json:"commentPreview,omitempty"`
+	ReadAt         *string            `json:"readAt"`
+	CreatedAt      string             `json:"createdAt"`
+}
+
+// NotificationListResponse wraps a paginated list of notifications.
+type NotificationListResponse struct {
+	Data       []NotificationView `json:"data"`
+	Pagination PaginationMeta     `json:"pagination"`
+}
+
+// UnreadCountResponse is returned by GET /notifications/unread-count and POST /notifications/mark-all-read.
+type UnreadCountResponse struct {
+	UnreadCount int `json:"unreadCount"`
+}
+
+// NotificationReadResponse is returned by PATCH /notifications/{id}/read.
+type NotificationReadResponse struct {
+	Read bool `json:"read"`
 }
 
 // DecodeCursor decodes an opaque base64 keyset cursor into (createdAt, id).

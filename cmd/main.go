@@ -28,12 +28,13 @@ import (
 )
 
 type appServices struct {
-	auth    *services.AuthService
-	user    *services.UserService
-	post    *services.PostService
-	comment *services.CommentService
-	asset   *services.AssetService
-	search  *services.SearchService
+	auth          *services.AuthService
+	user          *services.UserService
+	post          *services.PostService
+	comment       *services.CommentService
+	asset         *services.AssetService
+	search        *services.SearchService
+	notifications *services.NotificationService
 }
 
 func main() {
@@ -98,12 +99,21 @@ func buildServices(
 	userSvc := services.NewUserService(repo, cfg.StoragePublicBaseURL)
 	userSvc.SetStorageClient(storageClient)
 
+	notifSvc := services.NewNotificationService(repo, cfg.StoragePublicBaseURL)
+	postSvc := services.NewPostService(repo, cfg.StoragePublicBaseURL)
+	commentSvc := services.NewCommentService(repo, cfg.StoragePublicBaseURL)
+
+	userSvc.SetNotifications(notifSvc)
+	postSvc.SetNotifications(notifSvc)
+	commentSvc.SetNotifications(notifSvc)
+
 	svcs := appServices{
-		auth:    services.NewAuthService(repo, emailMailer, cfg),
-		user:    userSvc,
-		post:    services.NewPostService(repo, cfg.StoragePublicBaseURL),
-		comment: services.NewCommentService(repo, cfg.StoragePublicBaseURL),
-		asset:   services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL),
+		auth:          services.NewAuthService(repo, emailMailer, cfg),
+		user:          userSvc,
+		post:          postSvc,
+		comment:       commentSvc,
+		asset:         services.NewAssetService(repo, storageClient, cfg.StorageBucket, cfg.StoragePublicBaseURL),
+		notifications: notifSvc,
 	}
 	svcs.search = initSearch(ctx, cfg, repo, &svcs)
 
@@ -137,15 +147,16 @@ func buildRouter(
 	startTime time.Time,
 ) *mux.Router {
 	r := routes.SetupRouter(routes.RouterConfig{
-		AuthController:        controllers.NewAuthController(svcs.auth, cfg.JWTSecret),
-		UserController:        controllers.NewUserController(svcs.user),
-		PostController:        controllers.NewPostController(svcs.post),
-		InteractionController: controllers.NewInteractionController(svcs.post),
-		CommentController:     controllers.NewCommentController(svcs.comment),
-		AssetController:       controllers.NewAssetController(svcs.asset),
-		SearchController:      controllers.NewSearchController(svcs.search),
-		LocalStorage:          localStorage,
-		JWTSecret:             cfg.JWTSecret,
+		AuthController:         controllers.NewAuthController(svcs.auth, cfg.JWTSecret),
+		UserController:         controllers.NewUserController(svcs.user),
+		PostController:         controllers.NewPostController(svcs.post),
+		InteractionController:  controllers.NewInteractionController(svcs.post),
+		CommentController:      controllers.NewCommentController(svcs.comment),
+		AssetController:        controllers.NewAssetController(svcs.asset),
+		SearchController:       controllers.NewSearchController(svcs.search),
+		NotificationController: controllers.NewNotificationController(svcs.notifications),
+		LocalStorage:           localStorage,
+		JWTSecret:              cfg.JWTSecret,
 	})
 
 	r.Use(middleware.RequestID)

@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../services/api'
 import type { Post } from '../types'
@@ -46,6 +46,21 @@ export function PostCard({
   const shareInFlight = useRef(false)
   const hideInFlight = useRef(false)
   const canManage = user?.id === post.authorId || user?.role === 'admin'
+  const isRepost = Boolean(post.repostedFromPostId)
+  const hasOwnContent = Boolean(post.body.trim()) || Boolean(
+    post.assets?.some((asset) => Boolean(asset) && typeof asset.url === 'string' && asset.url.length > 0),
+  )
+  const isPlainRepost = isRepost && !hasOwnContent
+  const repostedOriginal = post.repostedFromPost ?? null
+
+  useEffect(() => {
+    if (!shareOpen) return undefined
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !busy) setShareOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [shareOpen, busy])
 
   function update(next: Post) {
     onChange(next)
@@ -78,21 +93,31 @@ export function PostCard({
     setBusy(true)
     setError(null)
     let shareSucceeded = false
+    const targetPostId = isPlainRepost && repostedOriginal ? repostedOriginal.id : post.id
     try {
-      const share = await api.sharePost(post.id, quote.trim())
+      const createdRepost = await api.repostPost(targetPostId, quote.trim())
       shareSucceeded = true
       setQuote('')
       setShareOpen(false)
-      const sharedPost = { ...post, shareCount: post.shareCount + 1 }
-      update(sharedPost)
-      publishPostChange({ type: 'updated', post: sharedPost })
-      const refreshedPost = await api.getPost(share.postId)
-      update(refreshedPost)
-      publishPostChange({ type: 'updated', post: refreshedPost })
+      publishPostChange({ type: 'created', post: createdRepost })
+      if (targetPostId === post.id) {
+        const sharedPost = { ...post, shareCount: post.shareCount + 1 }
+        update(sharedPost)
+        publishPostChange({ type: 'updated', post: sharedPost })
+        const refreshedPost = await api.getPost(post.id)
+        update(refreshedPost)
+        publishPostChange({ type: 'updated', post: refreshedPost })
+      } else {
+        const refreshedOriginal = await api.getPost(targetPostId)
+        publishPostChange({ type: 'updated', post: refreshedOriginal })
+        const updatedCard = { ...post, repostedFromPost: refreshedOriginal }
+        update(updatedCard)
+        publishPostChange({ type: 'updated', post: updatedCard })
+      }
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : 'Could not share this post.'
+      const message = reason instanceof Error ? reason.message : 'Could not repost this post.'
       setError(shareSucceeded
-        ? `Shared successfully, but the post could not be refreshed: ${message}`
+        ? `Reposted successfully, but the post could not be refreshed: ${message}`
         : message)
     } finally {
       shareInFlight.current = false
@@ -128,6 +153,14 @@ export function PostCard({
       publishPostChange({ type: 'deleted', postId: post.id })
       onDeleted?.(post.id)
       setDeleteOpen(false)
+      if (post.repostedFromPostId) {
+        try {
+          const refreshedOriginal = await api.getPost(post.repostedFromPostId)
+          publishPostChange({ type: 'updated', post: refreshedOriginal })
+        } catch {
+          // Original post may no longer be accessible.
+        }
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not delete this post.')
     } finally {
@@ -153,30 +186,53 @@ export function PostCard({
     }
   }
 
-  const author = post.author
+  const displayPost = isPlainRepost && repostedOriginal ? repostedOriginal : post
+  const displayAuthor = displayPost.author
   const authorSummary = (
     <>
-      <Avatar user={author} />
+      <Avatar user={displayAuthor} />
       <span>
-        <strong>{author?.displayName ?? 'Spill member'}</strong>
-        <small>{author ? `@${author.username}` : `Member ${post.authorId.slice(0, 8)}`} <span aria-hidden="true">·</span> {timeAgo(post.createdAt)}</small>
+        <strong>{displayAuthor?.displayName ?? 'Spill member'}</strong>
+        <small>{displayAuthor ? `@${displayAuthor.username}` : `Member ${displayPost.authorId.slice(0, 8)}`} <span aria-hidden="true">·</span> {timeAgo(displayPost.createdAt)}</small>
       </span>
     </>
   )
 
+  const reposterLabel = post.author?.displayName ?? `Member ${post.authorId.slice(0, 8)}`
+  const originalHasContent = Boolean(repostedOriginal?.body.trim()) || Boolean(
+    repostedOriginal?.assets?.some((asset) => Boolean(asset) && typeof asset.url === 'string' && asset.url.length > 0),
+  )
+
   return (
-    <article className="post-card">
+    <article className={`post-card ${isPlainRepost ? 'post-card--repost' : ''}`}>
+      {isPlainRepost && (
+        <div className="post-repost-banner">
+          <Icon name="repost" size={14} />
+          {post.author ? (
+            <Link to={`/u/${encodeURIComponent(post.author.username)}`}>{reposterLabel}</Link>
+          ) : (
+            <span>{reposterLabel}</span>
+          )}
+          <span>reposted</span>
+          <span aria-hidden="true">·</span>
+          <time dateTime={post.createdAt}>{timeAgo(post.createdAt)}</time>
+        </div>
+      )}
+
       <header className="post-head">
-        {author ? (
-          <Link className="author-link" to={`/u/${encodeURIComponent(author.username)}`} aria-label={`View ${author.displayName} profile`}>
+        {displayAuthor ? (
+          <Link className="author-link" to={`/u/${encodeURIComponent(displayAuthor.username)}`} aria-label={`View ${displayAuthor.displayName} profile`}>
             {authorSummary}
           </Link>
         ) : <div className="author-link">{authorSummary}</div>}
         <span className="post-head-actions">
-          {author?.role === 'admin' && <span className="role-pill">Admin</span>}
+          {displayAuthor?.role === 'admin' && <span className="role-pill">Admin</span>}
+          {isPlainRepost && repostedOriginal && (
+            <Link className="text-button post-manage-button" to={`/p/${encodeURIComponent(repostedOriginal.id)}`}>Original</Link>
+          )}
           {canManage && (
             <>
-              {editAllowed && <button type="button" className="text-button post-manage-button" onClick={() => {
+              {editAllowed && !isPlainRepost && <button type="button" className="text-button post-manage-button" onClick={() => {
                 setEditBody(post.body)
                 setEditOpen(true)
               }}>Edit</button>}
@@ -191,15 +247,56 @@ export function PostCard({
         </span>
       </header>
 
-      <PostContent post={post} />
-      {post.repostedFromPostId && (
-        <div className="post-repost">
-          {post.repostedFromPost
-            ? post.repostedFromPost.body.trim()
-              ? <p className="post-body">{post.repostedFromPost.body}</p>
-              : <p className="muted-copy">Original post has no text.</p>
-            : <p className="muted-copy">Original post unavailable</p>}
-        </div>
+      {isPlainRepost ? (
+        repostedOriginal ? (
+          originalHasContent
+            ? <PostContent post={repostedOriginal} />
+            : <p className="muted-copy">Original post has no text.</p>
+        ) : (
+          <div className="post-repost post-repost--unavailable">
+            <p className="muted-copy">Original post unavailable.</p>
+          </div>
+        )
+      ) : (
+        <>
+          <PostContent post={post} />
+          {isRepost && (
+            <div className="post-repost">
+              {repostedOriginal ? (
+                <>
+                  <div className="post-repost-head">
+                    {repostedOriginal.author ? (
+                      <Link
+                        className="post-repost-author"
+                        to={`/u/${encodeURIComponent(repostedOriginal.author.username)}`}
+                      >
+                        <Avatar user={repostedOriginal.author} size="small" />
+                        <strong>{repostedOriginal.author.displayName}</strong>
+                        <span>@{repostedOriginal.author.username}</span>
+                        <span aria-hidden="true">·</span>
+                        <time dateTime={repostedOriginal.createdAt}>{timeAgo(repostedOriginal.createdAt)}</time>
+                      </Link>
+                    ) : (
+                      <div className="post-repost-author">
+                        <Avatar user={undefined} size="small" />
+                        <strong>Spill member</strong>
+                        <span>Member {repostedOriginal.authorId.slice(0, 8)}</span>
+                        <span aria-hidden="true">·</span>
+                        <time dateTime={repostedOriginal.createdAt}>{timeAgo(repostedOriginal.createdAt)}</time>
+                      </div>
+                    )}
+                    <Link className="post-repost-link" to={`/p/${encodeURIComponent(repostedOriginal.id)}`}>View post</Link>
+                  </div>
+                  {originalHasContent
+                    ? <PostContent post={repostedOriginal} />
+                    : <p className="muted-copy">Original post has no text.</p>}
+                </>
+              ) : (
+                <p className="muted-copy">Original post unavailable.</p>
+              )}
+            </div>
+          )}
+        </>
       )}
 
       <div className="post-stats" aria-label="Post engagement">
@@ -223,38 +320,44 @@ export function PostCard({
           <Icon name="message" size={19} />
           <span>Comment</span>
         </Link>
-        <button type="button" className="post-action" onClick={() => setShareOpen(true)}>
-          <Icon name="share" size={18} />
+        <button type="button" className="post-action" onClick={() => {
+          setError(null)
+          setShareOpen(true)
+        }}>
+          <Icon name="repost" size={18} />
           <span>Share</span>
         </button>
       </div>
 
-      {error && <p className="inline-error" role="alert">{error}</p>}
+      {error && !shareOpen && <p className="inline-error" role="alert">{error}</p>}
 
       {shareOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setShareOpen(false)
+          if (event.target === event.currentTarget && !busy) setShareOpen(false)
         }}>
           <section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby={`share-title-${post.id}`}>
             <div className="dialog-head">
-              <h2 id={`share-title-${post.id}`}>Share this post</h2>
-              <button type="button" className="icon-button" aria-label="Close dialog" onClick={() => setShareOpen(false)}>
+              <h2 id={`share-title-${post.id}`}>Repost</h2>
+              <button type="button" className="icon-button" aria-label="Close dialog" onClick={() => setShareOpen(false)} disabled={busy}>
                 <Icon name="close" />
               </button>
             </div>
-            <p className="muted-copy">Add a note, or share it as is.</p>
+            <label htmlFor={`repost-note-${post.id}`} className="dialog-label">Quote (optional)</label>
+            <p id={`repost-hint-${post.id}`} className="muted-copy">Add your thoughts to quote-repost, or leave it blank to repost as is.</p>
             <textarea
+              id={`repost-note-${post.id}`}
               value={quote}
               onChange={(event) => setQuote(event.target.value)}
-              placeholder="Write a note…"
+              placeholder="Add a comment…"
               rows={4}
-              maxLength={500}
-              aria-label="Optional share note"
+              maxLength={2000}
+              aria-describedby={`repost-hint-${post.id}`}
             />
+            {error && <p className="inline-error" role="alert">{error}</p>}
             <div className="dialog-actions">
-              <button type="button" className="button button--quiet" onClick={() => setShareOpen(false)}>Cancel</button>
+              <button type="button" className="button button--quiet" onClick={() => setShareOpen(false)} disabled={busy}>Cancel</button>
               <button type="button" className="button button--primary" onClick={() => void share()} disabled={busy}>
-                {busy ? 'Sharing…' : 'Share post'}
+                {busy ? 'Reposting…' : quote.trim() ? 'Quote repost' : 'Repost'}
               </button>
             </div>
           </section>

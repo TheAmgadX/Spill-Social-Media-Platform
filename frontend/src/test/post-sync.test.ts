@@ -14,6 +14,19 @@ const post: Post = {
 }
 
 describe('post synchronization', () => {
+  it('publishes creations to subscribers', () => {
+    const listener = vi.fn()
+    const unsubscribe = subscribePostChanges(listener)
+
+    publishPostChange({ type: 'created', post })
+
+    expect(listener).toHaveBeenCalledWith({
+      type: 'created',
+      post: expect.objectContaining({ id: 'post-1' }),
+    })
+    unsubscribe()
+  })
+
   it('publishes updates to subscribers', () => {
     const listener = vi.fn()
     const unsubscribe = subscribePostChanges(listener)

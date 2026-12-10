@@ -6,7 +6,7 @@ import { api, setAccessToken } from '../services/api'
 import { AuthContext, type AuthContextValue } from '../services/auth-context'
 import { MemoryRouter } from 'react-router-dom'
 import { subscribePostChanges } from '../services/post-sync'
-import type { Post, PrivateUser, PublicUser, Share } from '../types'
+import type { Post, PrivateUser, PublicUser } from '../types'
 
 const currentUser: PrivateUser = {
   id: 'viewer-id',
@@ -183,16 +183,22 @@ describe('follow and share synchronization', () => {
     expect(screen.getByText('1', { selector: 'strong' })).toBeInTheDocument()
   })
 
-  it('refreshes the canonical post after sharing and broadcasts its updated count', async () => {
-    const shareResponse: Share = {
-      id: 'share-id',
-      userId: currentUser.id,
-      postId: post.id,
-      quote: null,
+  it('creates a plain repost, broadcasts the new post, and refreshes the original share count', async () => {
+    const createdRepost: Post = {
+      id: 'repost-id',
+      authorId: currentUser.id,
+      author: currentUser,
+      body: '',
+      likeCount: 0,
+      commentCount: 0,
+      shareCount: 0,
+      liked: false,
+      repostedFromPostId: post.id,
+      repostedFromPost: post,
       createdAt: '2026-01-02T00:00:00Z',
     }
     const refreshedPost = { ...post, shareCount: 1 }
-    const share = vi.spyOn(api, 'sharePost').mockResolvedValue(shareResponse)
+    const repost = vi.spyOn(api, 'repostPost').mockResolvedValue(createdRepost)
     const getPost = vi.spyOn(api, 'getPost').mockResolvedValue(refreshedPost)
     const onChange = vi.fn()
     const listener = vi.fn()
@@ -207,17 +213,108 @@ describe('follow and share synchronization', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Share' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Share post' }))
+    const dialog = screen.getByRole('dialog')
+    fireEvent.click(dialog.querySelector('button.button--primary')!)
 
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(refreshedPost))
-    expect(share).toHaveBeenCalledWith(post.id, '')
+    expect(repost).toHaveBeenCalledWith(post.id, '')
     expect(getPost).toHaveBeenCalledWith(post.id)
+    expect(listener).toHaveBeenCalledWith({ type: 'created', post: createdRepost })
     expect(listener).toHaveBeenCalledWith({ type: 'updated', post: refreshedPost })
     unsubscribe()
   })
 
-  it('does not change the share count when the share request fails', async () => {
-    const share = vi.spyOn(api, 'sharePost').mockRejectedValue(new Error('Share unavailable'))
+  it('creates a quote repost with text and broadcasts both the new post and updated count', async () => {
+    const createdQuote: Post = {
+      id: 'quote-repost-id',
+      authorId: currentUser.id,
+      author: currentUser,
+      body: 'Worth reading',
+      likeCount: 0,
+      commentCount: 0,
+      shareCount: 0,
+      liked: false,
+      repostedFromPostId: post.id,
+      repostedFromPost: post,
+      createdAt: '2026-01-02T00:00:00Z',
+    }
+    const refreshedPost = { ...post, shareCount: 1 }
+    const repost = vi.spyOn(api, 'repostPost').mockResolvedValue(createdQuote)
+    const getPost = vi.spyOn(api, 'getPost').mockResolvedValue(refreshedPost)
+    const onChange = vi.fn()
+    const listener = vi.fn()
+    const unsubscribe = subscribePostChanges(listener)
+
+    render(
+      <AuthContext.Provider value={authValue}>
+        <MemoryRouter>
+          <PostCard post={post} onChange={onChange} />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }))
+    fireEvent.change(screen.getByLabelText('Quote (optional)'), { target: { value: '  Worth reading  ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Quote repost' }))
+
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(refreshedPost))
+    expect(repost).toHaveBeenCalledWith(post.id, 'Worth reading')
+    expect(getPost).toHaveBeenCalledWith(post.id)
+    expect(listener).toHaveBeenCalledWith({ type: 'created', post: createdQuote })
+    expect(listener).toHaveBeenCalledWith({ type: 'updated', post: refreshedPost })
+    unsubscribe()
+  })
+
+  it('renders plain reposts with an X-style repost banner and quote reposts with an embedded card', () => {
+    const plainRepost: Post = {
+      id: 'plain-repost-id',
+      authorId: currentUser.id,
+      author: currentUser,
+      body: '',
+      likeCount: 0,
+      commentCount: 0,
+      shareCount: 0,
+      liked: false,
+      repostedFromPostId: post.id,
+      repostedFromPost: post,
+      createdAt: '2026-01-02T00:00:00Z',
+    }
+    const { rerender } = render(
+      <AuthContext.Provider value={{ ...authValue, user: currentUser }}>
+        <MemoryRouter>
+          <PostCard post={plainRepost} onChange={vi.fn()} />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    )
+
+    expect(screen.getByText('reposted')).toBeInTheDocument()
+    expect(screen.getByText('Viewer')).toBeInTheDocument()
+    expect(screen.getByText('Target')).toBeInTheDocument()
+    expect(screen.getByText('A post to share')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+
+    const quoteRepost: Post = {
+      ...plainRepost,
+      id: 'quote-repost-id',
+      body: 'Adding my note',
+    }
+    rerender(
+      <AuthContext.Provider value={{ ...authValue, user: currentUser }}>
+        <MemoryRouter>
+          <PostCard post={quoteRepost} onChange={vi.fn()} />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    )
+
+    expect(screen.queryByText('reposted')).not.toBeInTheDocument()
+    expect(screen.getByText('Adding my note')).toBeInTheDocument()
+    expect(screen.getByText('A post to share')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'View post' })).toHaveAttribute('href', `/p/${post.id}`)
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
+  })
+
+  it('does not change the share count when the repost request fails', async () => {
+    const repost = vi.spyOn(api, 'repostPost').mockRejectedValue(new Error('Repost unavailable'))
     const getPost = vi.spyOn(api, 'getPost')
     const onChange = vi.fn()
 
@@ -230,10 +327,11 @@ describe('follow and share synchronization', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Share' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Share post' }))
+    const dialog = screen.getByRole('dialog')
+    fireEvent.click(dialog.querySelector('button.button--primary')!)
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Share unavailable')
-    expect(share).toHaveBeenCalledTimes(1)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Repost unavailable')
+    expect(repost).toHaveBeenCalledTimes(1)
     expect(getPost).not.toHaveBeenCalled()
     expect(onChange).not.toHaveBeenCalled()
     expect(screen.getByText('0 shares')).toBeInTheDocument()

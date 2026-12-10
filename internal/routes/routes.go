@@ -12,15 +12,16 @@ import (
 )
 
 type RouterConfig struct {
-	AuthController        *controllers.AuthController
-	UserController        *controllers.UserController
-	PostController        *controllers.PostController
-	InteractionController *controllers.InteractionController
-	CommentController     *controllers.CommentController
-	AssetController       *controllers.AssetController
-	SearchController      *controllers.SearchController
-	LocalStorage          *storage.LocalClient
-	JWTSecret             []byte
+	AuthController         *controllers.AuthController
+	UserController         *controllers.UserController
+	PostController         *controllers.PostController
+	InteractionController  *controllers.InteractionController
+	CommentController      *controllers.CommentController
+	AssetController        *controllers.AssetController
+	SearchController       *controllers.SearchController
+	NotificationController *controllers.NotificationController
+	LocalStorage           *storage.LocalClient
+	JWTSecret              []byte
 }
 
 func SetupRouter(cfg RouterConfig) *mux.Router {
@@ -157,6 +158,14 @@ func SetupRouter(cfg RouterConfig) *mux.Router {
 		if cfg.AssetController != nil {
 			handleProtected("/assets", cfg.AssetController.CreateAsset, http.MethodPost)
 			handleProtected("/assets/{id}/complete", cfg.AssetController.CompleteAsset, http.MethodPost)
+		}
+
+		// Notifications
+		if cfg.NotificationController != nil {
+			handleProtected("/notifications", cfg.NotificationController.GetNotifications, http.MethodGet)
+			handleProtected("/notifications/unread-count", cfg.NotificationController.GetUnreadCount, http.MethodGet)
+			handleProtected("/notifications/mark-all-read", cfg.NotificationController.MarkAllRead, http.MethodPost)
+			handleProtected("/notifications/{id}/read", cfg.NotificationController.MarkRead, http.MethodPatch)
 		}
 	}
 

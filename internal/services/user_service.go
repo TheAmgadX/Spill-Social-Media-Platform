@@ -35,6 +35,7 @@ type UserService struct {
 	storagePublicBaseURL string
 	storageClient        storage.StorageClient
 	indexer              SearchIndexer
+	notifications        NotificationRecorder
 }
 
 func NewUserService(repo UserRepository, storagePublicBaseURL string) *UserService {
@@ -47,6 +48,11 @@ func NewUserService(repo UserRepository, storagePublicBaseURL string) *UserServi
 // SetIndexer attaches an optional SearchIndexer to sync profile updates and deletions.
 func (s *UserService) SetIndexer(indexer SearchIndexer) {
 	s.indexer = indexer
+}
+
+// SetNotifications attaches an optional NotificationRecorder for follow events.
+func (s *UserService) SetNotifications(recorder NotificationRecorder) {
+	s.notifications = recorder
 }
 
 // SetStorageClient attaches an optional StorageClient to remove asset objects on permanent user deletion.
@@ -195,9 +201,12 @@ func (s *UserService) FollowUser(ctx context.Context, currentUserID, targetUserI
 		return false, err
 	}
 
-	_, err = s.repo.Follow(ctx, cleanUserID, cleanTargetID)
+	inserted, err := s.repo.Follow(ctx, cleanUserID, cleanTargetID)
 	if err != nil {
 		return false, err
+	}
+	if inserted && s.notifications != nil {
+		s.notifications.Notify(ctx, cleanTargetID, cleanUserID, models.NotificationTypeFollow, nil, nil)
 	}
 	// PUT is idempotent and returns current state (following: true)
 	return true, nil
@@ -220,6 +229,9 @@ func (s *UserService) UnfollowUser(ctx context.Context, currentUserID, targetUse
 	_, err = s.repo.Unfollow(ctx, cleanUserID, cleanTargetID)
 	if err != nil {
 		return false, err
+	}
+	if s.notifications != nil {
+		s.notifications.RemoveNotification(ctx, cleanTargetID, cleanUserID, models.NotificationTypeFollow, nil, nil)
 	}
 	// DELETE returns current state (following: false)
 	return false, nil
@@ -600,12 +612,17 @@ func (s *UserService) GetHistory(ctx context.Context, userID string, limit int, 
 			meta = map[string]any{}
 		}
 		data = append(data, views.HistoryEntryView{
-			ID:         e.ID,
-			Action:     string(e.Action),
-			EntityType: e.EntityType,
-			EntityID:   e.EntityID,
-			Metadata:   meta,
-			CreatedAt:  e.CreatedAt.Format(time.RFC3339),
+			ID:                      e.ID,
+			Action:                  string(e.Action),
+			EntityType:              e.EntityType,
+			EntityID:                e.EntityID,
+			Metadata:                meta,
+			PostID:                  e.TargetPostID,
+			PostPreview:             truncatePreview(e.PostPreview, 140),
+			CommentPreview:          truncatePreview(e.CommentPreview, 140),
+			TargetAuthorUsername:    e.TargetAuthorUsername,
+			TargetAuthorDisplayName: e.TargetAuthorDisplayName,
+			CreatedAt:               e.CreatedAt.Format(time.RFC3339),
 		})
 	}
 
