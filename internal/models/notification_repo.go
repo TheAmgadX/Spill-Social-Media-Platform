@@ -26,23 +26,23 @@ func (t NotificationType) IsValid() bool {
 }
 
 type NotificationDetail struct {
-	ID                     string
-	UserID                 string
-	ActorID                string
-	Type                   NotificationType
-	PostID                 *string
-	CommentID              *string
-	ReadAt                 *time.Time
-	CreatedAt              time.Time
-	ActorUsername          string
-	ActorDisplayName       string
-	ActorAvatarStorageKey  *string
-	ActorRole              string
-	ActorFollowerCount     int
-	ActorFollowingCount    int
-	ActorCreatedAt         time.Time
-	PostBody               *string
-	CommentBody            *string
+	ID                    string
+	UserID                string
+	ActorID               string
+	Type                  NotificationType
+	PostID                *string
+	CommentID             *string
+	ReadAt                *time.Time
+	CreatedAt             time.Time
+	ActorUsername         string
+	ActorDisplayName      string
+	ActorAvatarStorageKey *string
+	ActorRole             string
+	ActorFollowerCount    int
+	ActorFollowingCount   int
+	ActorCreatedAt        time.Time
+	PostBody              *string
+	CommentBody           *string
 }
 
 // CreateNotification inserts an in-app notification when recipient != actor.
