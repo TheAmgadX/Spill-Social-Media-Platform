@@ -1,0 +1,1151 @@
+{
+    "setup_data": {
+        "users": [
+            {
+                "id": "d37dbb7b-09cd-506e-83f8-65bfe6ad320a",
+                "username": "user_00005"
+            },
+            {
+                "id": "2fb52cb9-1edc-50ae-939c-d7dd13bb71ef",
+                "username": "user_00006"
+            },
+            {
+                "id": "067e0ff2-cdf8-5cc1-ad70-afdcbfc7989f",
+                "username": "user_00007"
+            },
+            {
+                "id": "6d853631-47e6-5b41-90f4-53a3d195ba9e",
+                "username": "user_00008"
+            },
+            {
+                "id": "8197bb3e-4d44-5603-932d-101cfc6a113d",
+                "username": "user_00009"
+            },
+            {
+                "id": "19401ec1-d4e9-5cab-bcb6-3e12f3781b5b",
+                "username": "user_00010"
+            },
+            {
+                "id": "eb3ab536-6697-5407-88f1-0d1db4643275",
+                "username": "user_00011"
+            },
+            {
+                "id": "ea734062-7d38-53c4-bf15-b6dd9ccdaf61",
+                "username": "user_00012"
+            },
+            {
+                "username": "user_00013",
+                "id": "06438082-3c35-599d-9f25-773c77ad646a"
+            },
+            {
+                "id": "23273b7b-9148-5c83-b8e7-6e75056476d9",
+                "username": "user_00014"
+            },
+            {
+                "id": "f7d5b093-652e-536a-a9af-90d4ce5c00b5",
+                "username": "user_00015"
+            },
+            {
+                "username": "user_00016",
+                "id": "e136fa9f-49ab-5416-ac89-205efd66ac34"
+            },
+            {
+                "id": "204f8d3d-f089-5c72-a322-a428e2d79ffc",
+                "username": "user_00017"
+            },
+            {
+                "id": "02a397f7-0c53-548f-aa85-d275420cc749",
+                "username": "user_00018"
+            },
+            {
+                "id": "8ca3492e-e214-537b-aa37-37d8551880ba",
+                "username": "user_00019"
+            },
+            {
+                "id": "4eb9a399-cc66-529e-bd45-120430b15901",
+                "username": "user_00020"
+            },
+            {
+                "id": "8704da29-7f67-582a-a707-ca1d4c27977f",
+                "username": "user_00021"
+            },
+            {
+                "id": "89b1b1b5-6bf8-5bdb-8315-98088a31fe95",
+                "username": "user_00022"
+            },
+            {
+                "id": "718f289b-9aeb-5f1a-88d3-9a6b9b82e87b",
+                "username": "user_00023"
+            },
+            {
+                "id": "93d2f94e-a31d-5059-8de5-7840905bb4dd",
+                "username": "user_00024"
+            },
+            {
+                "id": "ba0f588d-30d5-5cb7-becc-aef7297656d6",
+                "username": "user_00025"
+            },
+            {
+                "id": "cb84167c-5376-5add-af99-4944f795f3ef",
+                "username": "user_00026"
+            },
+            {
+                "id": "e9cdda2b-7343-53d7-944c-91cd831baadd",
+                "username": "user_00027"
+            },
+            {
+                "id": "31b880ba-7d8b-53a8-a9b7-b5c61413d4e9",
+                "username": "user_00028"
+            },
+            {
+                "id": "84d12cdb-6c58-5708-beb9-efc94a5a7464",
+                "username": "user_00029"
+            },
+            {
+                "id": "ce52f9f3-16fd-5f30-bc6f-eaa4c091dc61",
+                "username": "user_00030"
+            },
+            {
+                "id": "f171f7a9-9fbf-55df-855b-33e7922e0f77",
+                "username": "user_00031"
+            },
+            {
+                "id": "544c88e6-6bc3-502f-ac8a-8f8adb16f668",
+                "username": "user_00032"
+            },
+            {
+                "id": "518f2e49-643b-5c84-b50f-7819da87270e",
+                "username": "user_00033"
+            },
+            {
+                "username": "user_00034",
+                "id": "80b68bfe-b155-5758-b166-b8cb86a0b3fe"
+            },
+            {
+                "id": "2820ed42-791b-5b52-a1c7-ae76ee9225bb",
+                "username": "user_00035"
+            },
+            {
+                "id": "f7a4be10-0c0a-5612-9971-696e52cd56fa",
+                "username": "user_00036"
+            },
+            {
+                "id": "21ed9ece-607e-5b18-a0d2-e8e6554e8e63",
+                "username": "user_00037"
+            },
+            {
+                "id": "7c80fd75-e999-5611-92e7-1de9bc00081c",
+                "username": "user_00038"
+            },
+            {
+                "id": "fa8d979d-8511-5c37-a781-40a0187fb2ee",
+                "username": "user_00039"
+            },
+            {
+                "username": "user_00040",
+                "id": "6063160f-07ad-5d63-bf35-47089fca79a1"
+            },
+            {
+                "id": "67f98931-b9f5-5fac-838e-96dca6191e99",
+                "username": "user_00041"
+            },
+            {
+                "id": "2672e4fe-3d24-5ea8-95bf-dca229013919",
+                "username": "user_00042"
+            },
+            {
+                "id": "a4870f75-8bf8-5103-a4ba-255ff2dc2c9e",
+                "username": "user_00043"
+            },
+            {
+                "id": "df2c327d-9205-5e5b-ad96-3ff36aeb3cd3",
+                "username": "user_00044"
+            },
+            {
+                "id": "56051c1f-fda6-5487-a061-df0952a7bf1c",
+                "username": "user_00045"
+            },
+            {
+                "id": "6c6ee167-85e9-545b-b2da-4798c76ddb80",
+                "username": "user_00046"
+            },
+            {
+                "id": "45273906-f470-52af-971a-836fb1f31e59",
+                "username": "user_00047"
+            },
+            {
+                "username": "user_00048",
+                "id": "7a9fd28b-f11e-56d4-b371-16c40ed88a6e"
+            },
+            {
+                "id": "cf7dcd89-420f-5d9c-a6a8-18d2492b2c2f",
+                "username": "user_00049"
+            },
+            {
+                "id": "3d22719b-7ebe-52e7-8c4c-45a0beb152ea",
+                "username": "user_00050"
+            },
+            {
+                "id": "97508a46-2b95-53cb-a363-f26924456f49",
+                "username": "user_00051"
+            },
+            {
+                "id": "81e777a1-4f16-5ed9-afdd-5636e59bec28",
+                "username": "user_00052"
+            },
+            {
+                "id": "1620ef80-0b61-5349-9e3f-dc40a81f1bcc",
+                "username": "user_00053"
+            },
+            {
+                "id": "0f0c30e0-0dae-50e8-932a-5895d472628f",
+                "username": "user_00054"
+            },
+            {
+                "id": "ea196c6f-d3a9-517e-91c2-fc2eabcc2b91",
+                "username": "user_00055"
+            },
+            {
+                "username": "user_00056",
+                "id": "5318b58e-7dcd-5b70-8fa4-74511ca2bb2f"
+            },
+            {
+                "username": "user_00057",
+                "id": "09d2132a-18e9-5c7f-bb48-27b7e813dc9c"
+            },
+            {
+                "id": "84d8eaea-3235-5a3b-a6d1-a5275de9fc60",
+                "username": "user_00058"
+            },
+            {
+                "id": "9278ae08-8bd8-5759-97f9-f0d10cbc8d78",
+                "username": "user_00059"
+            },
+            {
+                "id": "72c65cfd-061e-54e6-9f42-18db3079424e",
+                "username": "user_00060"
+            },
+            {
+                "id": "63649f33-994a-532e-bf21-fd85ca4a43ae",
+                "username": "user_00061"
+            },
+            {
+                "id": "78b45d50-ef7b-5317-9f6a-405aca848978",
+                "username": "user_00062"
+            },
+            {
+                "id": "014cabd5-283c-52e3-b370-776d7ce58a51",
+                "username": "user_00063"
+            },
+            {
+                "id": "e2dd1c1f-33b5-5824-b9bb-794a9cb4a6fd",
+                "username": "user_00064"
+            }
+        ]
+    },
+    "root_group": {
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {},
+        "checks": {
+            "root returns 200": {
+                "fails": 0,
+                "name": "root returns 200",
+                "path": "::root returns 200",
+                "id": "a36e4c30b8371b6f9efed582bb21f72e",
+                "passes": 20
+            },
+            "health returns 200": {
+                "name": "health returns 200",
+                "path": "::health returns 200",
+                "id": "e541dcf719b124ee8f73cfb91a5bbf45",
+                "passes": 20,
+                "fails": 0
+            },
+            "metrics returns 200": {
+                "path": "::metrics returns 200",
+                "id": "4c1db5c18e44d4e81ef5e0bdf82beb41",
+                "passes": 20,
+                "fails": 0,
+                "name": "metrics returns 200"
+            },
+            "docs_spec returns 200": {
+                "name": "docs_spec returns 200",
+                "path": "::docs_spec returns 200",
+                "id": "5ec79fc7a2eb13578a8c41e6b995f48f",
+                "passes": 20,
+                "fails": 0
+            },
+            "request_code returns 202": {
+                "fails": 0,
+                "name": "request_code returns 202",
+                "path": "::request_code returns 202",
+                "id": "63134de5058698578788a07770cc05ec",
+                "passes": 5
+            },
+            "verify_wrong returns 401 or 422": {
+                "passes": 20,
+                "fails": 0,
+                "name": "verify_wrong returns 401 or 422",
+                "path": "::verify_wrong returns 401 or 422",
+                "id": "7a0e30f3dc090c2112068828bd77ab7c"
+            },
+            "refresh_no_cookie returns 401 or 422": {
+                "passes": 20,
+                "fails": 0,
+                "name": "refresh_no_cookie returns 401 or 422",
+                "path": "::refresh_no_cookie returns 401 or 422",
+                "id": "6336f880c731c06ffb2241ad919b3add"
+            },
+            "get_profile returns 200": {
+                "name": "get_profile returns 200",
+                "path": "::get_profile returns 200",
+                "id": "911c9f50a36692bc85a9e04e61dd74f0",
+                "passes": 20,
+                "fails": 0
+            },
+            "get_me returns 200": {
+                "name": "get_me returns 200",
+                "path": "::get_me returns 200",
+                "id": "b3946f0a32059a1b5d9becf4f2fb2a1d",
+                "passes": 20,
+                "fails": 0
+            },
+            "patch_me returns 200": {
+                "name": "patch_me returns 200",
+                "path": "::patch_me returns 200",
+                "id": "58331c15bd2b0e1e3ba227db9bcbdde0",
+                "passes": 20,
+                "fails": 0
+            },
+            "followers returns 200": {
+                "fails": 0,
+                "name": "followers returns 200",
+                "path": "::followers returns 200",
+                "id": "c3cb1d15987f17e8c9c458e8a463d950",
+                "passes": 20
+            },
+            "following returns 200": {
+                "path": "::following returns 200",
+                "id": "f5299f1e85343b9839fa1fd9a9967b23",
+                "passes": 20,
+                "fails": 0,
+                "name": "following returns 200"
+            },
+            "follow returns 200": {
+                "passes": 20,
+                "fails": 0,
+                "name": "follow returns 200",
+                "path": "::follow returns 200",
+                "id": "bde7f835333489d4c3ad43421d0599db"
+            },
+            "unfollow returns 200": {
+                "path": "::unfollow returns 200",
+                "id": "5f089518a590ffbfb4ba88db3dc4f6ac",
+                "passes": 20,
+                "fails": 0,
+                "name": "unfollow returns 200"
+            },
+            "user_posts returns 200": {
+                "passes": 20,
+                "fails": 0,
+                "name": "user_posts returns 200",
+                "path": "::user_posts returns 200",
+                "id": "73af3621a324d1cf5c30b3510795432f"
+            },
+            "feed returns 200": {
+                "name": "feed returns 200",
+                "path": "::feed returns 200",
+                "id": "bc918fdc89a039009beaee6b4e50aba2",
+                "passes": 20,
+                "fails": 0
+            },
+            "search_users returns 200": {
+                "path": "::search_users returns 200",
+                "id": "278b39354983a6f13ecab15dc62096a1",
+                "passes": 20,
+                "fails": 0,
+                "name": "search_users returns 200"
+            },
+            "search_posts returns 200": {
+                "name": "search_posts returns 200",
+                "path": "::search_posts returns 200",
+                "id": "fb1fe4b071f906833bdeb8e568cc0b40",
+                "passes": 20,
+                "fails": 0
+            },
+            "search_comments returns 200": {
+                "name": "search_comments returns 200",
+                "path": "::search_comments returns 200",
+                "id": "86db2d65097df2bb6e2b2440422b9a0e",
+                "passes": 20,
+                "fails": 0
+            },
+            "create_post returns 201": {
+                "name": "create_post returns 201",
+                "path": "::create_post returns 201",
+                "id": "7763c49d5b91c664c75f89d219ecf797",
+                "passes": 20,
+                "fails": 0
+            },
+            "get_post returns 200": {
+                "path": "::get_post returns 200",
+                "id": "6ac124cdf2a206d7dd91e4a4c38c01e4",
+                "passes": 20,
+                "fails": 0,
+                "name": "get_post returns 200"
+            },
+            "update_post returns 200": {
+                "name": "update_post returns 200",
+                "path": "::update_post returns 200",
+                "id": "e4ca534d5263f54f40996b9bc1eba9ea",
+                "passes": 20,
+                "fails": 0
+            },
+            "like returns 200": {
+                "passes": 20,
+                "fails": 0,
+                "name": "like returns 200",
+                "path": "::like returns 200",
+                "id": "4114ea67780c2b561f5205f9b2abd5ff"
+            },
+            "unlike returns 200": {
+                "name": "unlike returns 200",
+                "path": "::unlike returns 200",
+                "id": "e8742c78e33f92c06889e5b6ec1ca1f4",
+                "passes": 20,
+                "fails": 0
+            },
+            "share returns 201": {
+                "name": "share returns 201",
+                "path": "::share returns 201",
+                "id": "53b608f170856eee03323a1f151ec764",
+                "passes": 20,
+                "fails": 0
+            },
+            "create_comment returns 201": {
+                "name": "create_comment returns 201",
+                "path": "::create_comment returns 201",
+                "id": "4314ea68686941bfe8b7f620a7be1da7",
+                "passes": 20,
+                "fails": 0
+            },
+            "list_comments returns 200": {
+                "name": "list_comments returns 200",
+                "path": "::list_comments returns 200",
+                "id": "6f8d7630771caf773728eadc1e1d7705",
+                "passes": 20,
+                "fails": 0
+            },
+            "delete_comment returns 204": {
+                "name": "delete_comment returns 204",
+                "path": "::delete_comment returns 204",
+                "id": "f989ea7143b39a4363ff82b5344ef418",
+                "passes": 20,
+                "fails": 0
+            },
+            "hide_post returns 204": {
+                "name": "hide_post returns 204",
+                "path": "::hide_post returns 204",
+                "id": "10cfa978d06bdfdf0a9954b8e42069ec",
+                "passes": 20,
+                "fails": 0
+            },
+            "hidden_posts returns 200": {
+                "name": "hidden_posts returns 200",
+                "path": "::hidden_posts returns 200",
+                "id": "118d0cd95107b52efc81993f5200efad",
+                "passes": 20,
+                "fails": 0
+            },
+            "unhide_post returns 204": {
+                "path": "::unhide_post returns 204",
+                "id": "a277192c8664e53a14fe0489aeef7b61",
+                "passes": 20,
+                "fails": 0,
+                "name": "unhide_post returns 204"
+            },
+            "repost returns 201": {
+                "passes": 20,
+                "fails": 0,
+                "name": "repost returns 201",
+                "path": "::repost returns 201",
+                "id": "40c029562f185b42db12c32a8e48ad94"
+            },
+            "unrepost returns 204": {
+                "passes": 20,
+                "fails": 0,
+                "name": "unrepost returns 204",
+                "path": "::unrepost returns 204",
+                "id": "f984331047b1e775c637c022879d67db"
+            },
+            "delete_post returns 204": {
+                "id": "834a5c8264bcec126044a3cdf01687f8",
+                "passes": 20,
+                "fails": 0,
+                "name": "delete_post returns 204",
+                "path": "::delete_post returns 204"
+            },
+            "deleted_posts returns 200": {
+                "id": "2f522e178a6f3bcb91da09779aac605f",
+                "passes": 20,
+                "fails": 0,
+                "name": "deleted_posts returns 200",
+                "path": "::deleted_posts returns 200"
+            },
+            "restore_post returns 200": {
+                "name": "restore_post returns 200",
+                "path": "::restore_post returns 200",
+                "id": "6e8552332c58e5af5ed2ac22003c5322",
+                "passes": 20,
+                "fails": 0
+            },
+            "cleanup_post returns 204": {
+                "name": "cleanup_post returns 204",
+                "path": "::cleanup_post returns 204",
+                "id": "760d9a518bb120ff400dc2e2df3a436c",
+                "passes": 20,
+                "fails": 0
+            },
+            "block_user returns 200": {
+                "name": "block_user returns 200",
+                "path": "::block_user returns 200",
+                "id": "a05ac8324dc573ce550af0c05efd3ee5",
+                "passes": 20,
+                "fails": 0
+            },
+            "blocked_list returns 200": {
+                "fails": 0,
+                "name": "blocked_list returns 200",
+                "path": "::blocked_list returns 200",
+                "id": "158b13feaad60d312a2d8699510f9e01",
+                "passes": 20
+            },
+            "unblock_user returns 200": {
+                "path": "::unblock_user returns 200",
+                "id": "d75ba5414235659b6ad8d7a6ec13c7d9",
+                "passes": 20,
+                "fails": 0,
+                "name": "unblock_user returns 200"
+            },
+            "feedback returns 201": {
+                "path": "::feedback returns 201",
+                "id": "4416a15c9b722add4053952564a8726a",
+                "passes": 20,
+                "fails": 0,
+                "name": "feedback returns 201"
+            },
+            "history returns 200": {
+                "path": "::history returns 200",
+                "id": "2d0e13743b261b7d6ea9833787c4e831",
+                "passes": 20,
+                "fails": 0,
+                "name": "history returns 200"
+            },
+            "clear_history returns 204": {
+                "path": "::clear_history returns 204",
+                "id": "a249f0e14eb52781f397e11bc18d5fd4",
+                "passes": 20,
+                "fails": 0,
+                "name": "clear_history returns 204"
+            },
+            "logout returns 204 or 401": {
+                "name": "logout returns 204 or 401",
+                "path": "::logout returns 204 or 401",
+                "id": "1945dedef0b3039bef56aa3826a8f266",
+                "passes": 20,
+                "fails": 0
+            }
+        }
+    },
+    "metrics": {
+        "http_req_duration{endpoint:hidden_posts}": {
+            "min": 4.4426,
+            "med": 10.1857,
+            "max": 17.3294,
+            "p(90)": 15.80115,
+            "p(95)": 16.22341,
+            "avg": 10.36102,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:feed}": {
+            "p(95)": 11.959890000000001,
+            "avg": 9.484215000000003,
+            "min": 8.1167,
+            "med": 9.0673,
+            "max": 12.1592,
+            "p(90)": 11.162170000000001,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "data_received": {
+            "count": 4903586,
+            "rate": 25225.277038491753
+        },
+        "http_req_duration{endpoint:verify_wrong}": {
+            "med": 6.45645,
+            "max": 12.3163,
+            "p(90)": 10.201510000000003,
+            "p(95)": 11.62147,
+            "avg": 6.708664999999999,
+            "min": 2.1935,
+            "thresholds": {
+                "p(95)<500": false
+            }
+        },
+        "http_req_tls_handshaking": {
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0,
+            "min": 0,
+            "med": 0,
+            "max": 0
+        },
+        "http_req_duration{endpoint:history}": {
+            "avg": 3.5805749999999996,
+            "min": 1.7564,
+            "med": 3.6089,
+            "max": 6.3331,
+            "p(90)": 4.633540000000001,
+            "p(95)": 5.060005000000001,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:following}": {
+            "min": 5.6576,
+            "med": 10.07825,
+            "max": 18.8245,
+            "p(90)": 14.605260000000001,
+            "p(95)": 15.099740000000004,
+            "avg": 10.253415,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_reqs": {
+            "count": 925,
+            "rate": 4.758432147535472
+        },
+        "http_req_duration{endpoint:create_post}": {
+            "max": 1443.1973,
+            "p(90)": 954.2249500000001,
+            "p(95)": 1052.5750650000004,
+            "avg": 645.4257900000001,
+            "min": 25.0586,
+            "med": 681.39125,
+            "thresholds": {
+                "p(95)<800": true
+            }
+        },
+        "http_req_duration{endpoint:logout}": {
+            "min": 1.1176,
+            "med": 2.01175,
+            "max": 3.6686,
+            "p(90)": 3.0452700000000004,
+            "p(95)": 3.4079200000000003,
+            "avg": 2.1566800000000006,
+            "thresholds": {
+                "p(95)<500": false
+            }
+        },
+        "http_req_duration{endpoint:hide_post}": {
+            "avg": 14.344159999999999,
+            "min": 4.9531,
+            "med": 14.51145,
+            "max": 24.4574,
+            "p(90)": 23.101180000000003,
+            "p(95)": 24.270915,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:refresh_no_cookie}": {
+            "p(90)": 4.07826,
+            "p(95)": 4.579095000000006,
+            "avg": 3.0503250000000004,
+            "min": 1.1238,
+            "med": 2.6032,
+            "max": 12.6141,
+            "thresholds": {
+                "p(95)<500": false
+            }
+        },
+        "http_req_duration{endpoint:get_me}": {
+            "med": 4.838,
+            "max": 8.6855,
+            "p(90)": 6.595830000000002,
+            "p(95)": 7.9445950000000005,
+            "avg": 4.73654,
+            "min": 2.2341,
+            "thresholds": {
+                "p(95)<500": false
+            }
+        },
+        "vus_max": {
+            "value": 1,
+            "min": 1,
+            "max": 1
+        },
+        "http_req_duration{endpoint:health}": {
+            "avg": 6.6149249999999995,
+            "min": 1.6571,
+            "med": 8.1284,
+            "max": 11.59,
+            "p(90)": 11.16756,
+            "p(95)": 11.38841,
+            "thresholds": {
+                "p(95)<300": false
+            }
+        },
+        "http_req_duration{endpoint:clear_history}": {
+            "p(95)": 4.151915,
+            "avg": 2.9351900000000004,
+            "min": 1.7174,
+            "med": 2.8464,
+            "max": 4.3992,
+            "p(90)": 3.99796,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:get_profile}": {
+            "avg": 6.095980000000001,
+            "min": 2.1677,
+            "med": 6.04425,
+            "max": 10.0268,
+            "p(90)": 9.60713,
+            "p(95)": 9.762604999999999,
+            "thresholds": {
+                "p(95)<500": false
+            }
+        },
+        "http_req_sending": {
+            "avg": 0.056845189189189196,
+            "min": 0,
+            "med": 0,
+            "max": 3.0215,
+            "p(90)": 0.13474000000000005,
+            "p(95)": 0.5197
+        },
+        "http_req_failed": {
+            "passes": 0,
+            "fails": 925,
+            "thresholds": {
+                "rate<0.01": false
+            },
+            "value": 0
+        },
+        "http_req_duration{endpoint:user_posts}": {
+            "med": 7.0509,
+            "max": 14.7438,
+            "p(90)": 9.169260000000003,
+            "p(95)": 12.260595,
+            "avg": 7.820625,
+            "min": 6.007,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:request_code}": {
+            "p(90)": 30.42382,
+            "p(95)": 31.55156,
+            "avg": 23.83536,
+            "min": 11.4058,
+            "med": 26.9773,
+            "max": 32.6793,
+            "thresholds": {
+                "p(95)<1500": false
+            }
+        },
+        "http_req_duration{endpoint:root}": {
+            "avg": 5.394445,
+            "min": 1.1479,
+            "med": 5.461650000000001,
+            "max": 12.5294,
+            "p(90)": 8.72414,
+            "p(95)": 8.962625000000003,
+            "thresholds": {
+                "p(95)<300": false
+            }
+        },
+        "http_req_duration{endpoint:like}": {
+            "avg": 16.8007,
+            "min": 5.5267,
+            "med": 14.87405,
+            "max": 36.5596,
+            "p(90)": 25.56856000000001,
+            "p(95)": 31.839430000000004,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:metrics}": {
+            "max": 11.1863,
+            "p(90)": 9.51754,
+            "p(95)": 9.745815,
+            "avg": 5.99733,
+            "min": 1.6215,
+            "med": 7.3309999999999995,
+            "thresholds": {
+                "p(95)<500": false
+            }
+        },
+        "http_req_duration{endpoint:feedback}": {
+            "p(90)": 6.008,
+            "p(95)": 6.148585000000001,
+            "avg": 4.467080000000001,
+            "min": 2.1584,
+            "med": 4.41085,
+            "max": 6.477,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "data_sent": {
+            "count": 295415,
+            "rate": 1519.6889003937204
+        },
+        "http_req_duration{endpoint:patch_me}": {
+            "avg": 662.323355,
+            "min": 134.8647,
+            "med": 748.3768,
+            "max": 1205.7927,
+            "p(90)": 1009.3815200000001,
+            "p(95)": 1084.55674,
+            "thresholds": {
+                "p(95)<700": true
+            }
+        },
+        "http_req_duration{endpoint:search_users}": {
+            "max": 1288.6754,
+            "p(90)": 29.179870000000005,
+            "p(95)": 95.4487050000009,
+            "avg": 80.99315000000001,
+            "min": 10.8658,
+            "med": 15.9083,
+            "thresholds": {
+                "p(95)<1000": false
+            }
+        },
+        "http_req_duration{endpoint:unrepost}": {
+            "p(95)": 1203.78385,
+            "avg": 1071.2740649999998,
+            "min": 1009.822,
+            "med": 1054.2674499999998,
+            "max": 1236.9873,
+            "p(90)": 1181.3131700000001,
+            "thresholds": {
+                "p(95)<1500": false
+            }
+        },
+        "http_req_duration{expected_response:true}": {
+            "avg": 205.17749805405384,
+            "min": 1.1176,
+            "med": 8.9653,
+            "max": 1465.5981,
+            "p(90)": 1030.03988,
+            "p(95)": 1076.9533999999999
+        },
+        "http_req_duration{endpoint:search_comments}": {
+            "avg": 9.2594,
+            "min": 6.8362,
+            "med": 7.9087499999999995,
+            "max": 13.6152,
+            "p(90)": 12.68477,
+            "p(95)": 12.905455,
+            "thresholds": {
+                "p(95)<1000": false
+            }
+        },
+        "http_req_waiting": {
+            "avg": 204.93022313513498,
+            "min": 0.8538,
+            "med": 8.6439,
+            "max": 1465.0446,
+            "p(90)": 1029.82988,
+            "p(95)": 1076.81492
+        },
+        "http_req_duration{endpoint:search_posts}": {
+            "p(95)": 19.181345,
+            "avg": 9.78202,
+            "min": 6.8361,
+            "med": 8.0085,
+            "max": 20.0752,
+            "p(90)": 13.833390000000009,
+            "thresholds": {
+                "p(95)<1000": false
+            }
+        },
+        "http_req_duration{endpoint:follow}": {
+            "med": 6.5485,
+            "max": 13.8074,
+            "p(90)": 10.433209999999999,
+            "p(95)": 10.607990000000003,
+            "avg": 7.072120000000001,
+            "min": 3.8788,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:deleted_posts}": {
+            "avg": 22.772124999999996,
+            "min": 10.2737,
+            "med": 21.917949999999998,
+            "max": 56.1208,
+            "p(90)": 37.20593,
+            "p(95)": 39.06507000000001,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "vus": {
+            "value": 1,
+            "min": 1,
+            "max": 1
+        },
+        "http_req_duration{endpoint:list_comments}": {
+            "p(90)": 34.015460000000004,
+            "p(95)": 35.944950000000006,
+            "avg": 19.493115000000003,
+            "min": 4.4611,
+            "med": 16.6659,
+            "max": 47.6119,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration": {
+            "max": 1465.5981,
+            "p(90)": 1030.03988,
+            "p(95)": 1076.9533999999999,
+            "avg": 205.17749805405384,
+            "min": 1.1176,
+            "med": 8.9653
+        },
+        "http_req_duration{endpoint:followers}": {
+            "avg": 14.273170000000002,
+            "min": 5.7876,
+            "med": 12.37295,
+            "max": 31.4593,
+            "p(90)": 25.065600000000003,
+            "p(95)": 28.612055,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:update_post}": {
+            "p(95)": 1323.93315,
+            "avg": 1136.6619699999999,
+            "min": 1019.0972,
+            "med": 1073.81945,
+            "max": 1465.5981,
+            "p(90)": 1280.83386,
+            "thresholds": {
+                "p(95)<700": true
+            }
+        },
+        "http_req_duration{endpoint:delete_post}": {
+            "avg": 1060.1991199999998,
+            "min": 1006.8431,
+            "med": 1051.30585,
+            "max": 1270.0786,
+            "p(90)": 1113.04617,
+            "p(95)": 1121.338715,
+            "thresholds": {
+                "p(95)<700": true
+            }
+        },
+        "http_req_duration{endpoint:block_user}": {
+            "max": 23.5355,
+            "p(90)": 18.472360000000002,
+            "p(95)": 20.766915000000004,
+            "avg": 12.27414,
+            "min": 4.3978,
+            "med": 12.263950000000001,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:get_post}": {
+            "med": 7.91385,
+            "max": 27.9098,
+            "p(90)": 21.241640000000004,
+            "p(95)": 25.85039,
+            "avg": 11.697910000000002,
+            "min": 4.4896,
+            "thresholds": {
+                "p(95)<500": false
+            }
+        },
+        "http_req_duration{endpoint:delete_comment}": {
+            "avg": 1059.93865,
+            "min": 969.122,
+            "med": 1024.52635,
+            "max": 1374.0194,
+            "p(90)": 1150.6979900000001,
+            "p(95)": 1197.431975,
+            "thresholds": {
+                "p(95)<700": true
+            }
+        },
+        "http_req_duration{endpoint:unfollow}": {
+            "avg": 6.19198,
+            "min": 4.2354,
+            "med": 6.1568000000000005,
+            "max": 9.1533,
+            "p(90)": 8.298869999999999,
+            "p(95)": 8.69787,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:docs_spec}": {
+            "avg": 7.58928,
+            "min": 2.2636,
+            "med": 6.8063,
+            "max": 22.591,
+            "p(90)": 13.227900000000002,
+            "p(95)": 14.557040000000006,
+            "thresholds": {
+                "p(95)<500": false
+            }
+        },
+        "http_req_duration{endpoint:repost}": {
+            "p(95)": 1115.73739,
+            "avg": 646.5510750000001,
+            "min": 72.1618,
+            "med": 612.8859,
+            "max": 1188.7029,
+            "p(90)": 1094.56211,
+            "thresholds": {
+                "p(95)<1500": false
+            }
+        },
+        "http_req_connecting": {
+            "avg": 0.0011496216216216218,
+            "min": 0,
+            "med": 0,
+            "max": 0.5387,
+            "p(90)": 0,
+            "p(95)": 0
+        },
+        "http_req_receiving": {
+            "p(90)": 0.5686800000000001,
+            "p(95)": 0.67684,
+            "avg": 0.19042972972972957,
+            "min": 0,
+            "med": 0,
+            "max": 14.6297
+        },
+        "iteration_duration": {
+            "p(90)": 11402.29198,
+            "p(95)": 11443.221225,
+            "avg": 9708.882285000002,
+            "min": 8117.3762,
+            "med": 9343.7059,
+            "max": 11652.9038
+        },
+        "iterations": {
+            "count": 20,
+            "rate": 0.10288501940617235
+        },
+        "http_req_blocked": {
+            "p(90)": 0,
+            "p(95)": 0.013059999999999992,
+            "avg": 0.03673286486486487,
+            "min": 0,
+            "med": 0,
+            "max": 22.776
+        },
+        "http_req_duration{endpoint:unhide_post}": {
+            "max": 17.8236,
+            "p(90)": 11.553510000000001,
+            "p(95)": 12.476715000000004,
+            "avg": 8.122634999999999,
+            "min": 3.758,
+            "med": 7.80395,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "checks": {
+            "passes": 865,
+            "fails": 0,
+            "thresholds": {
+                "rate>0.99": false
+            },
+            "value": 1
+        },
+        "http_req_duration{endpoint:create_comment}": {
+            "p(95)": 1321.77376,
+            "avg": 667.3925750000001,
+            "min": 61.9997,
+            "med": 615.4627499999999,
+            "max": 1435.9269,
+            "p(90)": 1099.1213900000002,
+            "thresholds": {
+                "p(95)<800": true
+            }
+        },
+        "http_req_duration{endpoint:unblock_user}": {
+            "avg": 7.5959499999999975,
+            "min": 3.2868,
+            "med": 6.940200000000001,
+            "max": 14.306,
+            "p(90)": 10.862460000000002,
+            "p(95)": 12.693850000000001,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:restore_post}": {
+            "avg": 1065.13045,
+            "min": 983.8294,
+            "med": 1041.35815,
+            "max": 1257.6662,
+            "p(90)": 1183.4030300000002,
+            "p(95)": 1217.99648,
+            "thresholds": {
+                "p(95)<1500": false
+            }
+        },
+        "http_req_duration{endpoint:share}": {
+            "avg": 9.27012,
+            "min": 4.3579,
+            "med": 7.64485,
+            "max": 21.2183,
+            "p(90)": 14.489460000000001,
+            "p(95)": 15.978955000000004,
+            "thresholds": {
+                "p(95)<800": false
+            }
+        },
+        "http_req_duration{endpoint:blocked_list}": {
+            "p(95)": 12.384715000000003,
+            "avg": 8.11568,
+            "min": 3.2633,
+            "med": 7.90005,
+            "max": 16.7759,
+            "p(90)": 11.838420000000001,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        },
+        "http_req_duration{endpoint:unlike}": {
+            "p(95)": 20.348885000000003,
+            "avg": 11.882425000000001,
+            "min": 5.425,
+            "med": 10.461,
+            "max": 23.2727,
+            "p(90)": 18.68336,
+            "thresholds": {
+                "p(95)<700": false
+            }
+        }
+    }
+}

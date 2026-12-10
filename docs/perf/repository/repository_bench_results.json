@@ -1,0 +1,114 @@
+{
+  "suite": "Repository_Benchmarks",
+  "package": "github.com/TheAmgadX/Spill-Social-Media-Platform/internal/models",
+  "duration": "14.196s",
+  "environment": {
+    "goos": "windows",
+    "goarch": "amd64",
+    "cpu": "Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz",
+    "database": "PostgreSQL 16 (testcontainers-go)",
+    "docker_memory_mb": 1963,
+    "benchtime": "500ms"
+  },
+  "benchmarks": [
+    {
+      "group": "Reads",
+      "name": "GetFeed_FirstPage",
+      "iterations": 175,
+      "ns_per_op": 3710447,
+      "ms_per_op": 3.71,
+      "bytes_per_op": 25279,
+      "allocs_per_op": 319
+    },
+    {
+      "group": "Reads",
+      "name": "GetFeed_KeysetPage",
+      "iterations": 241,
+      "ns_per_op": 2372059,
+      "ms_per_op": 2.37,
+      "bytes_per_op": 25289,
+      "allocs_per_op": 322
+    },
+    {
+      "group": "Reads",
+      "name": "GetUserPosts",
+      "iterations": 424,
+      "ns_per_op": 1437451,
+      "ms_per_op": 1.44,
+      "bytes_per_op": 25248,
+      "allocs_per_op": 319
+    },
+    {
+      "group": "Reads",
+      "name": "GetPostByID",
+      "iterations": 457,
+      "ns_per_op": 1153260,
+      "ms_per_op": 1.15,
+      "bytes_per_op": 3793,
+      "allocs_per_op": 58
+    },
+    {
+      "group": "Reads",
+      "name": "GetCommentsByPostID",
+      "iterations": 966,
+      "ns_per_op": 563131,
+      "ms_per_op": 0.56,
+      "bytes_per_op": 1674,
+      "allocs_per_op": 27
+    },
+    {
+      "group": "Reads",
+      "name": "GetFollowers",
+      "iterations": 868,
+      "ns_per_op": 581802,
+      "ms_per_op": 0.58,
+      "bytes_per_op": 2767,
+      "allocs_per_op": 31
+    },
+    {
+      "group": "Reads",
+      "name": "SearchPosts",
+      "iterations": 187,
+      "ns_per_op": 3400098,
+      "ms_per_op": 3.4,
+      "bytes_per_op": 25481,
+      "allocs_per_op": 339
+    },
+    {
+      "group": "Reads",
+      "name": "SearchUsers",
+      "iterations": 712,
+      "ns_per_op": 825615,
+      "ms_per_op": 0.83,
+      "bytes_per_op": 1457,
+      "allocs_per_op": 21
+    },
+    {
+      "group": "Writes",
+      "name": "CreatePost",
+      "iterations": 180,
+      "ns_per_op": 3299808,
+      "ms_per_op": 3.3,
+      "bytes_per_op": 5340,
+      "allocs_per_op": 89
+    },
+    {
+      "group": "Writes",
+      "name": "LikeAndUnlikePost",
+      "iterations": 433,
+      "ns_per_op": 1286297,
+      "ms_per_op": 1.29,
+      "bytes_per_op": 350,
+      "allocs_per_op": 10
+    },
+    {
+      "group": "Writes",
+      "name": "CreateAndSoftDeleteComment",
+      "iterations": 272,
+      "ns_per_op": 2333712,
+      "ms_per_op": 2.33,
+      "bytes_per_op": 3028,
+      "allocs_per_op": 48
+    }
+  ]
+}
